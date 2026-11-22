@@ -131,6 +131,34 @@ class TestAudioRecorderAndSTT(unittest.TestCase):
             self.assertFalse(res["text"].endswith("..."))
             self.assertEqual(res["text"], "Hồ sơ đăng ký kết hôn")
 
+    def test_9_record_until_event_stops_without_stdin(self):
+        """9. Kiểm tra record_until_event() thu âm và dừng tức thì qua stop_event mà không chạm stdin."""
+        import threading
+
+        stop_ev = threading.Event()
+        chunk_counter = {"n": 0}
+        sample_chunk = np.ones((1600, 1), dtype=np.float32) * 0.12
+
+        class _FakeStream:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, n_samples):
+                chunk_counter["n"] += 1
+                if chunk_counter["n"] >= 5:
+                    stop_ev.set()
+                return sample_chunk[:n_samples], False
+
+        with patch("src.audio.recorder.sd.InputStream", return_value=_FakeStream()), \
+             patch("src.audio.recorder.AudioRecorder.save_wav"):
+            audio = self.recorder.record_until_event(stop_ev, silence_duration=5.0, max_duration=5.0)
+
+        self.assertGreater(len(audio), 0)
+        self.assertGreaterEqual(chunk_counter["n"], 5)
+
 
 if __name__ == "__main__":
     unittest.main()

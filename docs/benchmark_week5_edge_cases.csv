@@ -1,0 +1,7 @@
+﻿case_id,scenario,input_desc,expected,observed,passed
+EC-01,Địa danh lạ không có trong bản đồ,Dẫn tôi tới căn tin tầng 5,NLU trả unknown_waypoint & HTTP 404 (không gửi goal),"intent=unknown_waypoint, HTTP=404",True
+EC-02,Bảo vệ không bắt nhầm câu hỏi RAG thành lệnh đi,Thủ tục chứng thực bản sao ở phòng công chứng gồm những gì?,parse_robot_voice_command -> None (định tuyến vào RAG),None (routed to RAG),True
+EC-03,Bảo vệ không bắt nhầm câu hỏi RAG thành lệnh đi,Hồ sơ nộp đến phòng một cửa gồm những gì?,parse_robot_voice_command -> None (định tuyến vào RAG),None (routed to RAG),True
+EC-04,Bảo vệ không bắt nhầm câu hỏi RAG thành lệnh đi,Tôi muốn hỏi về phòng một cửa,parse_robot_voice_command -> None (định tuyến vào RAG),None (routed to RAG),True
+EC-05,Mục tiêu ngoài bản đồ (Nav2 failure case),"x=12.0, y=12.0",Nav2 từ chối/aborted và phát cảnh báo trung thực,"http=200, nav_state=aborted, voice_alert='Dạ, lộ trình tới oob_failure_probe hiện đang gặp...'",True
+EC-06,Hủy điều hướng Nav2 giữa hành trình,nav->ban_huong_dan rồi 'Hủy lộ trình',Nav2 dừng & trả state=canceled,"state=canceled, stopped=True",True

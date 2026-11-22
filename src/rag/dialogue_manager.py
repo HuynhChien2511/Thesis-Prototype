@@ -6,6 +6,7 @@ Thiết kế Kiến trúc 2 Tầng:
 Tự động dọn dẹp ngữ cảnh (Session Auto-Flush) khi camera phát hiện người đó rời đi.
 """
 import time
+import threading
 from typing import Dict, List, Optional, Any
 from dataclasses import dataclass, field
 
@@ -26,6 +27,40 @@ class SessionSlots:
 
     def is_empty(self) -> bool:
         return not (self.procedure_name or self.target_citizen or self.action_type or self.custom_attributes)
+
+    @staticmethod
+    def _canonical_procedure_group(name: Optional[str]) -> str:
+        """Quy chuẩn tên thủ tục về nhóm định danh thống nhất để tránh reset nhầm slot khi khác chữ hoa/tiền tố."""
+        if not name:
+            return ""
+        s = name.lower().strip()
+        if "căn cước" in s or "can cuoc" in s or "cccd" in s or "cmnd" in s:
+            return "can_cuoc"
+        if "giấy phép lái xe" in s or "giay phep lai xe" in s or "bằng lái" in s or "bang lai" in s or "gplx" in s:
+            return "gplx"
+        if "kết hôn" in s or "ket hon" in s:
+            return "ket_hon"
+        if "khai sinh" in s:
+            return "khai_sinh"
+        if "khai tử" in s or "khai tu" in s:
+            return "khai_tu"
+        if "tạm trú" in s or "tam tru" in s:
+            return "tam_tru"
+        if "thường trú" in s or "thuong tru" in s:
+            return "thuong_tru"
+        if "hộ chiếu" in s or "ho chieu" in s:
+            return "ho_chieu"
+        if "đất đai" in s or "dat dai" in s or "sổ đỏ" in s or "so do" in s or "quyền sử dụng đất" in s:
+            return "dat_dai"
+        if "chứng thực" in s or "chung thuc" in s or "sao y" in s or "công chứng" in s or "cong chung" in s:
+            return "chung_thuc"
+        if "tình trạng hôn nhân" in s or "tinh trang hon nhan" in s or "độc thân" in s or "doc than" in s:
+            return "doc_than"
+        if "đăng ký xe" in s or "dang ky xe" in s:
+            return "dang_ky_xe"
+        if "visa" in s:
+            return "visa"
+        return s
 
     def update_from_query(self, query: str):
         """Tự động trích xuất thực thể thủ tục, đối tượng, hình thức từ câu hỏi."""
@@ -75,12 +110,15 @@ class SessionSlots:
         }
         for kw, proc in procedures.items():
             if kw in q:
-                if self.procedure_name and self.procedure_name.lower() != proc.lower():
-                    # Đổi sang thủ tục mới -> reset các slot phụ thuộc của thủ tục cũ
-                    self.target_citizen = None
-                    self.action_type = None
-                    self.custom_attributes.clear()
-                self.procedure_name = proc
+                if self.procedure_name:
+                    if self._canonical_procedure_group(self.procedure_name) != self._canonical_procedure_group(proc):
+                        # Đổi sang thủ tục hoàn toàn mới -> reset các slot phụ thuộc của thủ tục cũ
+                        self.target_citizen = None
+                        self.action_type = None
+                        self.custom_attributes.clear()
+                        self.procedure_name = proc
+                else:
+                    self.procedure_name = proc
                 break
 
         targets = {
@@ -206,17 +244,26 @@ class DialogueSession:
 
     def set_awaiting_clarification(self, raw_query: str, missing_slot: str):
         """Đặt trạng thái đang chờ người dân trả lời làm rõ câu hỏi."""
-        self.state = "AWAITING_CLARIFICATION"
+        self.state = SessionState.AWAITING_CLARIFICATION
         self.pending_raw_query = raw_query.strip()
         self.pending_missing_slot = missing_slot.strip()
+        if self.pending_clarification is None:
+            self.pending_clarification = {
+                "original_query": self.pending_raw_query,
+                "missing_slots": [self.pending_missing_slot],
+                "candidates": [],
+            }
         self.last_active_at = time.time()
 
     def resolve_clarification(self) -> Optional[str]:
         """Giải phóng trạng thái chờ làm rõ, trả về câu hỏi gốc đang chờ."""
-        raw_q = self.pending_raw_query
-        self.state = "NORMAL"
+        raw_q = self.pending_raw_query or (
+            self.pending_clarification.get("original_query") if self.pending_clarification else None
+        )
+        self.state = SessionState.NORMAL
         self.pending_raw_query = None
         self.pending_missing_slot = None
+        self.pending_clarification = None
         self.last_active_at = time.time()
         return raw_q
 
@@ -274,6 +321,7 @@ class DialogueSessionManager:
             max_history_turns = max_window_turns
         self.max_history_turns = max_history_turns
         self.session_timeout_sec = session_timeout_sec
+        self._lock = threading.RLock()
         self.sessions: Dict[int, DialogueSession] = {}
         # Phiên mặc định cho Text Mode hoặc khi không bật Camera
         self.default_session = DialogueSession(track_id=0, max_history_turns=max_history_turns)
@@ -281,17 +329,18 @@ class DialogueSessionManager:
 
     def get_session(self, track_id: Optional[int] = None) -> DialogueSession:
         """Lấy phiên tương ứng với Track ID; nếu chưa có thì tạo mới."""
-        if track_id is None or track_id <= 0:
-            return self.default_session
+        with self._lock:
+            if track_id is None or track_id <= 0:
+                return self.default_session
 
-        if track_id not in self.sessions:
-            self.sessions[track_id] = DialogueSession(
-                track_id=track_id, 
-                max_history_turns=self.max_history_turns
-            )
-        session = self.sessions[track_id]
-        session.last_active_at = time.time()
-        return session
+            if track_id not in self.sessions:
+                self.sessions[track_id] = DialogueSession(
+                    track_id=track_id,
+                    max_history_turns=self.max_history_turns
+                )
+            session = self.sessions[track_id]
+            session.last_active_at = time.time()
+            return session
 
     def flush_inactive_sessions(self, active_track_ids: List[int]):
         """
@@ -303,28 +352,33 @@ class DialogueSessionManager:
         active_set = set(active_track_ids or [])
         tracks_to_delete = []
 
-        for tid, sess in self.sessions.items():
-            if tid == 0:
-                # Phiên mặc định chỉ reset nếu bị bỏ rơi quá timeout
-                if now - sess.last_active_at > self.session_timeout_sec:
-                    sess.turns.clear()
-                    sess.slots = SessionSlots()
-                    sess.state = "NORMAL"
-                continue
+        with self._lock:
+            for tid, sess in list(self.sessions.items()):
+                if tid == 0:
+                    # Phiên mặc định chỉ reset nếu bị bỏ rơi quá timeout
+                    if now - sess.last_active_at > self.session_timeout_sec:
+                        sess.turns.clear()
+                        sess.slots = SessionSlots()
+                        sess.state = SessionState.NORMAL
+                        sess.pending_raw_query = None
+                        sess.pending_missing_slot = None
+                        sess.pending_clarification = None
+                    continue
 
-            # Nếu Track ID này đã hoàn toàn biến mất khỏi danh sách camera
-            if tid not in active_set:
-                tracks_to_delete.append(tid)
-            # Hoặc phiên bị treo quá lâu
-            elif now - sess.last_active_at > self.session_timeout_sec:
-                tracks_to_delete.append(tid)
+                # Nếu Track ID này đã hoàn toàn biến mất khỏi danh sách camera
+                if tid not in active_set:
+                    tracks_to_delete.append(tid)
+                # Hoặc phiên bị treo quá lâu
+                elif now - sess.last_active_at > self.session_timeout_sec:
+                    tracks_to_delete.append(tid)
 
-        for tid in tracks_to_delete:
-            del self.sessions[tid]
+            for tid in tracks_to_delete:
+                del self.sessions[tid]
         return tracks_to_delete
 
     def reset_all(self):
         """Khởi động lại toàn bộ các phiên hội thoại."""
-        self.sessions.clear()
-        self.default_session = DialogueSession(track_id=0, max_history_turns=self.max_history_turns)
-        self.sessions[0] = self.default_session
+        with self._lock:
+            self.sessions.clear()
+            self.default_session = DialogueSession(track_id=0, max_history_turns=self.max_history_turns)
+            self.sessions[0] = self.default_session

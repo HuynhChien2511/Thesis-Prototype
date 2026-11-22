@@ -29,7 +29,8 @@ class TavilyWebSearch:
     """Công cụ tìm kiếm web tối ưu cho AI RAG qua Tavily Search REST API."""
 
     def __init__(self, api_key: Optional[str] = None):
-        self.api_key = (api_key or TAVILY_API_KEY).strip()
+        raw_key = TAVILY_API_KEY if api_key is None else api_key
+        self.api_key = str(raw_key).strip()
         self.endpoint = "https://api.tavily.com/search"
 
     def is_configured(self) -> bool:
@@ -45,7 +46,7 @@ class TavilyWebSearch:
         query: str,
         max_results: int = 3,
         prioritize_gov: bool = True,
-        timeout: float = 6.0
+        timeout: float = 3.5
     ) -> Dict[str, Any]:
         """
         Thực hiện tìm kiếm trên mạng:
@@ -71,8 +72,8 @@ class TavilyWebSearch:
             timeout=timeout
         )
 
-        # Nếu lọc domain mà không ra kết quả nào, tìm kiếm mở rộng không lọc domain
-        if prioritize_gov and (not results or not results.get("results")):
+        # Chỉ mở rộng tìm toàn mạng khi truy vấn gov thành công nhưng trả kết quả rỗng (tránh retry khi 401/429/Timeout)
+        if prioritize_gov and results.get("success") and not results.get("results"):
             print("[*] Không tìm thấy kết quả từ domain chính phủ, đang mở rộng tìm kiếm toàn mạng...")
             results = self._call_tavily_api(
                 query=query,

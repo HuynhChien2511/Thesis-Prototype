@@ -11,7 +11,7 @@ import time
 import re
 import threading
 from pathlib import Path
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, List
 
 # Thêm prototype vào sys.path
 PROTOTYPE_DIR = Path(__file__).resolve().parent.parent
@@ -38,6 +38,13 @@ from src.audio.tts import TextToSpeech
 from src.vision.camera import VideoCaptureThread
 from src.vision.detector import ObjectDetector, DetectionResult
 from src.vision.visual_context import VisionContextManager
+from src.ros.bridge_client import (
+    ROSBridgeClient,
+    ROSBridgeMonitor,
+    WAYPOINT_DISPLAY_NAMES,
+    build_navigation_feedback_text,
+    parse_robot_voice_command,
+)
 from src.config import (
     LLM_PROVIDER,
     GEMINI_MODEL,
@@ -51,7 +58,11 @@ from src.config import (
     CAMERA_HEIGHT,
     YOLO_MODEL_PATH,
     YOLO_DEVICE,
-    YOLO_IMGSZ
+    YOLO_IMGSZ,
+    ROS_BRIDGE_ENABLED,
+    ROS_BRIDGE_HOST,
+    ROS_BRIDGE_PORT,
+    ROS_BRIDGE_AUTO_START,
 )
 
 # Danh sách từ khóa người dùng muốn kết thúc phiên làm việc
@@ -67,13 +78,17 @@ class VoiceAgentPipeline:
         self,
         record_mode: str = "ptt",
         tts_enabled: bool = True,
-        vision_enabled: Optional[bool] = None
+        vision_enabled: Optional[bool] = None,
+        ros_enabled: Optional[bool] = None,
+        auto_start_bridge: Optional[bool] = None,
     ):
         """
         Khởi tạo Pipeline tích hợp toàn trình (Sprint 4 & 5):
         - record_mode: "ptt" (Push-to-Talk) hoặc "vad" (Voice Activity Detection)
         - tts_enabled: Bật/tắt phát âm thanh ra loa
         - vision_enabled: Bật/tắt module thị giác thời gian thực (Camera + YOLOv8)
+        - ros_enabled: Bật/tắt cầu nối điều khiển Robot ROS 2 IPC
+        - auto_start_bridge: Tự động khởi chạy bridge_server trong nền nếu chưa có tiến trình ngoài
         """
         print("=" * 70)
         print(" KHỞI ĐỘNG HỆ THỐNG TRỢ LÝ ROBOT HÀNH CHÍNH CÔNG (STAGE 5 INTEGRATION) ")
@@ -82,8 +97,45 @@ class VoiceAgentPipeline:
         self.record_mode = record_mode.lower()
         self.tts_enabled = tts_enabled
         self.vision_enabled = VISION_ENABLED if vision_enabled is None else vision_enabled
+        self.ros_enabled = ROS_BRIDGE_ENABLED if ros_enabled is None else ros_enabled
+        self._auto_start_bridge = ROS_BRIDGE_AUTO_START if auto_start_bridge is None else auto_start_bridge
         self._is_busy = False
+        self._busy_depth = 0
+        self._busy_owner: Optional[int] = None
         self._state_lock = threading.Lock()
+        self._nav_lock = threading.Lock()
+        self._voice_feedback_lock = threading.Lock()
+        self._last_nav_print_ts: float = 0.0
+        self._last_nav_dist: Optional[float] = None
+        self._ros_command_dispatched: bool = False
+        self.ros_bridge_runner = None
+        self.ros_monitor: Optional[ROSBridgeMonitor] = None
+        self.ros_client: Optional[ROSBridgeClient] = None
+
+        # Trạng thái Telemetry khởi tạo sớm trước khi bật các luồng nền (Vision/ROS)
+        self.telemetry: Dict[str, Any] = {
+            "status": "STANDBY",
+            "fps": 0.0,
+            "yolo_latency_ms": 0.0,
+            "stt_sec": 0.0,
+            "guardrail_ms": 0.0,
+            "rag_sec": 0.0,
+            "tts_sec": 0.0,
+            "ttfa_sec": 0.0,
+            "source_type": "Chưa có",
+            "last_question": "",
+            "last_answer": "",
+            "dialogue_turn": 1,
+            "pinned_procedure": "Chưa có",
+            "clarification_pending": False,
+            "ros_connected": False,
+            "nav2_ready": False,
+            "nav_state": "idle",
+            "odom_linear_v": 0.0,
+            "odom_angular_w": 0.0,
+            "battery_pct": 100,
+            "last_voice_feedback": "",
+        }
         
         # 1. Khởi tạo Đôi tai (Mic Recorder)
         print("[1/5] 🎤 Đang kết nối thiết bị thu âm Microphone...")
@@ -129,31 +181,121 @@ class VoiceAgentPipeline:
                 detector=self.detector,
                 on_person_detected=self._on_person_detected_callback
             )
-            self.vision_mgr.start_monitoring()
         else:
             print("[5/5] 👁️  Module thị giác: [TẮT]")
 
-        # Trạng thái Telemetry phục vụ Dev Mode HUD & Bảng đo đạc trực quan
-        self.telemetry: Dict[str, Any] = {
-            "status": "STANDBY",
-            "fps": 0.0,
-            "yolo_latency_ms": 0.0,
-            "stt_sec": 0.0,
-            "guardrail_ms": 0.0,
-            "rag_sec": 0.0,
-            "tts_sec": 0.0,
-            "ttfa_sec": 0.0,
-            "source_type": "Chưa có",
-            "last_question": "",
-            "last_answer": "",
-            "dialogue_turn": 1,
-            "pinned_procedure": "Chưa có",
-            "clarification_pending": False,
-        }
+        # 6. Khởi tạo Cầu nối Giao tiếp Robot ROS 2 IPC (Stage 5)
+        try:
+            if self.ros_enabled:
+                self.ros_client = ROSBridgeClient(host=ROS_BRIDGE_HOST, port=ROS_BRIDGE_PORT)
+                if self._auto_start_bridge and not self.ros_client.is_bridge_alive():
+                    try:
+                        from src.ros.bridge_server import BridgeServerRunner
+                        self.ros_bridge_runner = BridgeServerRunner(
+                            host="0.0.0.0",
+                            port=ROS_BRIDGE_PORT,
+                            on_telemetry=self._on_ros_telemetry,
+                        )
+                        bound = self.ros_bridge_runner.start()
+                        print(f"[6/6] 🌉 Đã tự khởi chạy Cầu nối ROS 2 IPC Server tại cổng {bound}.")
+                    except Exception as exc:
+                        print(f"[⚠️ ROS BRIDGE] Không thể tự khởi động Bridge Server: {exc}")
+                else:
+                    alive = self.ros_client.is_bridge_alive()
+                    status_str = "ĐÃ KẾT NỐI" if alive else "CHỜ SERVER"
+                    print(f"[6/6] 🌉 Cầu nối ROS 2 IPC ({ROS_BRIDGE_HOST}:{ROS_BRIDGE_PORT}): [{status_str}]")
+                    self.ros_monitor = ROSBridgeMonitor(
+                        host=ROS_BRIDGE_HOST,
+                        port=ROS_BRIDGE_PORT,
+                        on_event=self._on_ros_telemetry,
+                    )
+                    self.ros_monitor.start()
+
+            if self.vision_mgr is not None:
+                self.vision_mgr.start_monitoring()
+        except Exception:
+            self.cleanup()
+            raise
         
         print("=" * 70)
         print("[SUCCESS] Toàn bộ hệ thống Pipeline Đa phương thức đã sẵn sàng phục vụ!")
         print("=" * 70)
+
+    def _speak_async_feedback(self, message: str):
+        """Phát âm thanh phản hồi bất đồng bộ (Voice Feedback khi tới đích / pin yếu)."""
+        if not message or not self.tts_enabled or not self.tts:
+            return
+        if self.is_busy():
+            return
+        with self._voice_feedback_lock:
+            try:
+                self.tts.speak(message, block=False)
+            except Exception as exc:
+                print(f"[⚠️ VOICE FEEDBACK TTS ERROR]: {exc}")
+
+    def _on_ros_telemetry(self, event: str, data: Dict[str, Any]):
+        """Cập nhật Telemetry ROS 2 (/odom, /battery_state, /nav_result) & kích hoạt Voice Feedback."""
+        if event == "odom":
+            lin_v = float(data.get("linear_v", 0.0))
+            ang_w = float(data.get("angular_w", 0.0))
+            self.telemetry["odom_linear_v"] = lin_v
+            self.telemetry["odom_angular_w"] = ang_w
+            self.telemetry["ros_connected"] = True
+            if self.detector and self.detector.tracker:
+                self.detector.tracker.set_angular_velocity(ang_w)
+        elif event == "bridge_status":
+            self.telemetry["ros_connected"] = True
+            self.telemetry["nav2_ready"] = bool(data.get("nav2_ready", False))
+        elif event == "bridge_disconnected":
+            self.telemetry["ros_connected"] = False
+            self.telemetry["nav2_ready"] = False
+            self.telemetry["odom_linear_v"] = 0.0
+            self.telemetry["odom_angular_w"] = 0.0
+            if self.detector and self.detector.tracker:
+                self.detector.tracker.set_angular_velocity(0.0)
+        elif event == "battery_state":
+            pct = int(float(data.get("percentage", 1.0)) * 100)
+            self.telemetry["battery_pct"] = pct
+            if data.get("is_low") and data.get("warning_text"):
+                print(f"\n[🔋 CẢNH BÁO PIN YẾU]: {data['warning_text']}")
+        elif event == "nav_feedback":
+            dist = data.get("distance_remaining")
+            if dist is None:
+                return
+            dist_f = float(dist)
+            now = time.monotonic()
+            should_print = False
+            with self._nav_lock:
+                moved_enough = (
+                    self._last_nav_dist is None
+                    or abs(dist_f - self._last_nav_dist) >= 0.25
+                    or ((now - self._last_nav_print_ts) >= 8.0 and abs(dist_f - self._last_nav_dist) >= 0.05)
+                )
+                if moved_enough and (self._last_nav_dist is None or (now - self._last_nav_print_ts) >= 2.5):
+                    self._last_nav_print_ts = now
+                    self._last_nav_dist = dist_f
+                    should_print = True
+            if should_print:
+                t_key = str(data.get("target_name", ""))
+                disp = WAYPOINT_DISPLAY_NAMES.get(t_key, t_key)
+                eta = data.get("estimated_time_remaining")
+                self.telemetry["nav_state"] = "active"
+                print(f"\n[🧭 NAV2 TIẾN TRÌNH] Đang tới {disp}: còn {dist_f:.2f}m (~{eta}s)")
+        elif event == "nav_result":
+            with self._nav_lock:
+                self._last_nav_dist = None
+            state_str = str(data.get("state", "idle"))
+            self.telemetry["nav_state"] = state_str
+            feedback_text = build_navigation_feedback_text(data)
+            if feedback_text:
+                self.telemetry["last_voice_feedback"] = feedback_text
+                print(f"\n[🗣️ VOICE FEEDBACK (TỚI ĐÍCH)]: {feedback_text}")
+                threading.Thread(
+                    target=self._speak_async_feedback,
+                    args=(feedback_text,),
+                    daemon=True,
+                    name="ROS2VoiceFeedbackThread",
+                ).start()
 
     def pause_proactive_greeting(self):
         """Tạm dừng cơ chế chào hỏi chủ động khi người dùng đang trong phiên đàm thoại."""
@@ -170,28 +312,39 @@ class VoiceAgentPipeline:
         with self._state_lock:
             return self._is_busy
 
-    def try_acquire_busy(self) -> bool:
-        """Thử chiếm quyền bận (atomic check-and-set). Trả về True nếu thành công."""
+    def try_acquire_busy(self, reentrant: bool = False) -> bool:
+        """Thử chiếm quyền bận (atomic check-and-set, tùy chọn re-entrant theo thread)."""
+        tid = threading.get_ident()
         with self._state_lock:
-            if self._is_busy:
-                return False
-            self._is_busy = True
-            return True
+            if not self._is_busy:
+                self._is_busy = True
+                self._busy_owner = tid
+                self._busy_depth = 1
+                return True
+            if reentrant and self._busy_owner == tid:
+                self._busy_depth += 1
+                return True
+            return False
 
     def release_busy(self):
         """Giải phóng cờ bận an toàn luồng."""
         with self._state_lock:
+            if self._busy_depth > 1:
+                self._busy_depth -= 1
+                return
             self._is_busy = False
+            self._busy_owner = None
+            self._busy_depth = 0
 
     def _on_person_detected_callback(self, detection: DetectionResult, is_group: bool = False):
         """Callback kích hoạt khi camera phát hiện người/nhóm người mới đến gần robot (Non-blocking)."""
-        # Tự động dọn dẹp các phiên hội thoại của người đã rời đi khỏi tầm nhìn camera
+        # Tự động dọn dẹp các phiên hội thoại của người đã rời đi khi không bận xử lý
+        if self.is_busy():
+            return
         if detection and detection.tracked_persons:
             active_ids = [p.track_id for p in detection.tracked_persons]
             self.dialogue_mgr.flush_inactive_sessions(active_ids)
 
-        if self.is_busy():
-            return
         threading.Thread(
             target=self.handle_proactive_greeting,
             args=(detection,),
@@ -243,8 +396,10 @@ class VoiceAgentPipeline:
                 "tts_latency": tts_latency
             }
         finally:
-            self.telemetry["status"] = "STANDBY"
-            self.release_busy()
+            try:
+                self.telemetry["status"] = "STANDBY"
+            finally:
+                self.release_busy()
 
     def is_exit_command(self, text: str) -> bool:
         """
@@ -285,6 +440,55 @@ class VoiceAgentPipeline:
 
         return False
 
+    def _should_treat_as_exit(self, text: str) -> bool:
+        """Ưu tiên dừng robot khẩn cấp thay vì thoát phiên nếu cầu nối ROS 2 đang hoạt động."""
+        if self.ros_enabled and self.ros_client is not None:
+            robot_cmd = parse_robot_voice_command(text)
+            if robot_cmd and robot_cmd.get("intent") == "emergency_stop" and self.ros_client.is_bridge_alive():
+                return False
+        return self.is_exit_command(text)
+
+    def _try_route_robot_command(self, question: str) -> Optional[Dict[str, Any]]:
+        """Nhận diện và gửi khẩu lệnh điều khiển Robot qua ROS 2 IPC Bridge nếu có."""
+        if not self.ros_enabled or self.ros_client is None:
+            return None
+        ros_res = self.ros_client.execute_voice_command(question)
+        if not ros_res or not ros_res.get("handled"):
+            return None
+        if ros_res.get("intent") in ("cmd_vel", "navigate_to_pose", "emergency_stop", "cancel_navigation"):
+            self._ros_command_dispatched = True
+        self.telemetry["rag_sec"] = ros_res.get("latency_sec", 0.005)
+        self.telemetry["source_type"] = f"ros2_{ros_res['intent']}"
+        self.telemetry["last_answer"] = ros_res["answer"]
+        self.telemetry["ros_connected"] = bool(ros_res.get("ros_connected"))
+        print(f"\n[🤖 ĐIỀU KHIỂN ROBOT (ROS 2 IPC - {ros_res['intent'].upper()})]:\n{ros_res['answer']}")
+        return ros_res
+
+    @staticmethod
+    def _resolve_clarification_choice(question: str, candidates: List[str]) -> Optional[str]:
+        """Ánh xạ lựa chọn ngắn bằng số ('1', '2', '3', 'số 2', 'phương án 1') về tên phương án ứng viên."""
+        if not question or not candidates:
+            return None
+        q = question.strip().lower()
+        m = re.match(
+            r"^(?:(?:chọn|số|phương án|lựa chọn|cái|mục)?\s*(?:thứ\s+)?)?"
+            r"(1|2|3|một|hai|ba|nhất|nhì|đầu tiên)"
+            r"(?:\s+(?:đi|nhé|nha|ạ|nhỉ))?$",
+            q,
+        )
+        if not m:
+            return None
+        tok = m.group(1)
+        idx_map = {
+            "1": 0, "một": 0, "nhất": 0, "đầu tiên": 0,
+            "2": 1, "hai": 1, "nhì": 1,
+            "3": 2, "ba": 2,
+        }
+        idx = idx_map.get(tok)
+        if idx is not None and idx < len(candidates):
+            return candidates[idx]
+        return None
+
     def process_text(
         self,
         question: str,
@@ -301,17 +505,30 @@ class VoiceAgentPipeline:
         4. Phân loại yêu cầu: Hàng rào Guardrail, Thị giác Camera (VQA), hoặc Tra cứu pháp lý (RAG).
         5. Tổng hợp giọng nói TTS (hỗ trợ Sentence-Boundary Streaming TTS < 1.5s TTFA).
         """
-        # Tạm dừng cơ chế chào chủ động của camera khi bước vào phiên xử lý tương tác
+        # Tạm dừng cơ chế chào chủ động của camera trong lúc xử lý tương tác (và khôi phục đúng trạng thái cũ ở finally)
+        was_greeting_paused = self.vision_mgr.greeting_paused if self.vision_mgr else True
         self.pause_proactive_greeting()
-        with self._state_lock:
-            self._is_busy = True
+        wait_deadline = time.monotonic() + 10.0
+        acquired = False
+        while time.monotonic() < wait_deadline:
+            if self.try_acquire_busy(reentrant=True):
+                acquired = True
+                break
+            time.sleep(0.02)
+        if not acquired:
+            # Nếu vẫn kẹt từ luồng khác quá lâu thì buộc kiểm tra/vào trực tiếp
+            with self._state_lock:
+                self._is_busy = True
+                self._busy_owner = threading.get_ident()
+                self._busy_depth = 1
         self.telemetry["status"] = "THINKING_RAG"
         self.telemetry["last_question"] = question
         start_time = time.time()
 
-        # 0. Xác định Session định danh của người đang tương tác
-        if self.vision_mgr and getattr(self.vision_mgr, "latest_result", None):
-            tracked = self.vision_mgr.latest_result.tracked_persons
+        # 0. Xác định Session định danh của người đang tương tác (đọc snapshot 1 lần tránh TOCTOU)
+        latest_vis = getattr(self.vision_mgr, "latest_result", None) if self.vision_mgr else None
+        if latest_vis:
+            tracked = latest_vis.tracked_persons
             active_ids = [p.track_id for p in tracked] if tracked else []
             self.dialogue_mgr.flush_inactive_sessions(active_ids)
             if tracked:
@@ -328,12 +545,48 @@ class VoiceAgentPipeline:
 
         try:
             effective_question = question
+            guard_res = None
+            is_visual = False
             is_clarification = False
             clarification_options = []
 
-            # 1. Đưa qua Hàng rào An toàn & Lọc Ý định (Guardrail: Noise, Profanity, Chit-chat, Out-of-Scope)
-            guard_res = self.guardrail.evaluate(question)
-            if guard_res["handled"]:
+            # 0b. Khẩu lệnh điều khiển Robot (ROS 2 IPC Bridge)
+            ros_res = self._try_route_robot_command(question)
+            clarification_choice = None
+            awaiting_clarify = (
+                session.state == SessionState.AWAITING_CLARIFICATION
+                and session.pending_clarification is not None
+            )
+            if ros_res is None and awaiting_clarify:
+                candidates = session.pending_clarification.get("candidates") or []
+                clarification_choice = self._resolve_clarification_choice(question, candidates)
+                if clarification_choice is not None:
+                    # Bỏ qua kiểm tra length/noise của Guardrail với đáp án '1'/'2'/'3', vẫn kiểm tra an toàn
+                    safety_res = self.guardrail.evaluate_safety_only(question)
+                    guard_res = safety_res
+                else:
+                    guard_res = self.guardrail.evaluate(question)
+            elif ros_res is None:
+                guard_res = self.guardrail.evaluate(question)
+
+            if ros_res is not None:
+                if session.state == SessionState.AWAITING_CLARIFICATION:
+                    session.state = SessionState.NORMAL
+                    session.pending_clarification = None
+                    self.telemetry["clarification_pending"] = False
+                if ros_res.get("intent") == "navigate_to_pose":
+                    with self._nav_lock:
+                        self._last_nav_dist = None
+                        self._last_nav_print_ts = 0.0
+                is_visual = False
+                rag_latency = ros_res.get("latency_sec", 0.005)
+                answer = ros_res["answer"]
+                sources = ["ROS 2 IPC Bridge"]
+                found_in_docs = False
+                source_type = f"ros2_{ros_res['intent']}"
+                warning_issued = False
+            # 1. Đưa qua Hàng rào An toàn & Lọc Ý định (Guardrail: Noise, Profanity, Injection, Chit-chat, Out-of-Scope)
+            elif guard_res and guard_res.get("handled"):
                 is_visual = False
                 rag_latency = round(guard_res["latency_ms"] / 1000.0, 4)
                 answer = guard_res["answer"]
@@ -348,7 +601,7 @@ class VoiceAgentPipeline:
                 print(f"\n[🛡️ HÀNG RÀO BẢO VỆ ({guard_res['action'].upper()})]: {guard_res['reason']}")
                 print(f"\n[🤖 TRỢ LÝ PHẢN HỒI]:\n{answer}")
             else:
-                self.telemetry["guardrail_ms"] = guard_res.get("latency_ms", 0.091)
+                self.telemetry["guardrail_ms"] = guard_res.get("latency_ms", 0.0) if isinstance(guard_res, dict) else 0.0
                 # Kiểm tra xem câu hỏi có yêu cầu quan sát thị giác thực tế hay không
                 is_visual = (
                     self.vision_enabled
@@ -358,15 +611,24 @@ class VoiceAgentPipeline:
 
                 if is_visual:
                     print(f"\n[👁️ THỊ GIÁC ĐA PHƯƠNG THỨC] Phát hiện câu hỏi quan sát cảnh vật/giấy tờ. Chụp ảnh từ Camera...")
-                    vis_res = self.vision_mgr.ask_multimodal_vision(question)
-                    rag_latency = vis_res["latency_sec"]
-                    answer = vis_res["answer"]
-                    sources = ["Camera Trực tiếp (Gemini Multimodal Vision)"]
-                    found_in_docs = False
-                    source_type = "vision"
-                    warning_issued = False
+                    try:
+                        vis_res = self.vision_mgr.ask_multimodal_vision(question)
+                        rag_latency = vis_res["latency_sec"]
+                        answer = vis_res["answer"]
+                        sources = ["Camera Trực tiếp (Gemini Multimodal Vision)"]
+                        found_in_docs = False
+                        source_type = "vision"
+                        warning_issued = False
+                    except Exception as exc:
+                        print(f"[❌ VISION ERROR] Lỗi xử lý thị giác: {exc}")
+                        rag_latency = round(time.time() - start_time, 2)
+                        answer = "Rất tiếc, hệ thống thị giác đang tạm thời gián đoạn. Quý khách vui lòng thử lại sau giây lát ạ."
+                        sources = []
+                        found_in_docs = False
+                        source_type = "error"
+                        warning_issued = False
                     self.telemetry["rag_sec"] = rag_latency
-                    self.telemetry["source_type"] = "vision"
+                    self.telemetry["source_type"] = source_type
                     self.telemetry["last_answer"] = answer
                     print(f"\n[🤖 TRỢ LÝ PHẢN HỒI THỊ GIÁC]:\n{answer}")
                 else:
@@ -374,16 +636,19 @@ class VoiceAgentPipeline:
                     if session.state == SessionState.AWAITING_CLARIFICATION:
                         orig_q = session.pending_clarification.get("original_query", "") if session.pending_clarification else ""
                         missing_s = session.pending_clarification.get("missing_slots", []) if session.pending_clarification else []
+                        clarify_input = clarification_choice if clarification_choice is not None else question
                         effective_question = self.ambiguity_detector.reconstruct_query(
                             original_query=orig_q,
-                            user_clarification=question,
-                            missing_slots=missing_s
+                            user_clarification=clarify_input,
+                            session=session,
+                            missing_slots=missing_s,
                         )
-                        print(f"[*] [TÁI THIẾT KẾ TRUY VẤN TỪ LỜI LÀM RÕ]: '{question}' -> '{effective_question}'")
+                        print(f"[*] [TÁI THIẾT KẾ TRUY VẤN TỪ LỜI LÀM RÕ]: '{clarify_input}' -> '{effective_question}'")
                         session.state = SessionState.NORMAL
                         session.pending_clarification = None
                         self.telemetry["clarification_pending"] = False
                         session.slots.update_from_query(effective_question)
+                        self.telemetry["pinned_procedure"] = session.slots.procedure_name or "Chưa có"
                     else:
                         # Kiểm tra xem câu hỏi có thiếu slot quan trọng dẫn đến mơ hồ hay không
                         ambig_res = self.ambiguity_detector.evaluate(question, session=session)
@@ -408,70 +673,153 @@ class VoiceAgentPipeline:
                             rag_latency = 0.001
                             print(f"\n[❓ PHÁT HIỆN MƠ HỒ - HỎI LÀM RÕ]:\n{answer}")
 
-                    if not is_clarification:
-                        # 3. Truy vấn Não bộ RAG (ChromaDB + Gemini Text + Web Fallback) kèm Session Context & Layer 2 Entropy Check
-                        print(f"\n[🧠 NÃO BỘ ĐANG XỬ LÝ] Tìm kiếm văn bản quy định & tổng hợp câu trả lời...")
-                        rag_res = self.rag.query(effective_question, session=session, ambiguity_detector=self.ambiguity_detector)
-                        rag_latency = rag_res["latency"]["total_sec"]
-                        
-                        if rag_res.get("is_clarification"):
-                            ambig_res = rag_res.get("ambiguity_result")
-                            session.state = SessionState.AWAITING_CLARIFICATION
-                            session.pending_clarification = {
-                                "original_query": effective_question,
-                                "missing_slots": ambig_res.missing_slots if ambig_res else ["procedure_name"],
-                                "candidates": ambig_res.candidates if ambig_res else []
-                            }
-                            self.telemetry["clarification_pending"] = True
-                            self.telemetry["status"] = "AWAITING_CLARIFICATION"
-                            self.telemetry["last_answer"] = rag_res["answer"]
-                            
-                            answer = rag_res["answer"]
-                            sources = []
-                            found_in_docs = False
-                            source_type = "clarification"
-                            warning_issued = False
-                            is_clarification = True
-                            clarification_options = rag_res.get("clarification_options", [])
-                            print(f"\n[❓ PHÁT HIỆN MƠ HỒ (LAYER 2 VECTOR ENTROPY) - HỎI LÀM RÕ]:\n{answer}")
+            already_spoken = False
+            tts_synth_latency = 0.0
+            tts_playback_duration = 0.0
+            tts_ttfa_only = 0.0
+            first_audio_wall_sec: Optional[float] = None
+
+            if (
+                not ros_res
+                and not (guard_res and guard_res["handled"])
+                and not is_visual
+                and not is_clarification
+            ):
+                use_token_tts_stream = (
+                    speak
+                    and self.tts_enabled
+                    and streaming_tts
+                    and hasattr(self.rag, "query_stream")
+                    and hasattr(self.tts, "speak_from_token_stream")
+                    and "query" not in getattr(self.rag, "__dict__", {})
+                )
+                print(f"\n[🧠 NÃO BỘ ĐANG XỬ LÝ] Tìm kiếm văn bản quy định & tổng hợp câu trả lời...")
+                try:
+                    if use_token_tts_stream:
+                        stream_prep = self.rag.query_stream(
+                            effective_question,
+                            session=session,
+                            ambiguity_detector=self.ambiguity_detector,
+                        )
+                        if not stream_prep.get("is_stream"):
+                            rag_res = stream_prep["result"]
                         else:
-                            answer = rag_res["answer"]
-                            sources = rag_res["sources"]
-                            found_in_docs = rag_res["found_in_docs"]
-                            source_type = rag_res.get("source_type", "local")
-                            warning_issued = rag_res.get("warning_issued", False)
-                            
-                            # Cập nhật thông tin phiên và ghi nhận lượt hội thoại
+                            print(f"\n[⚡ TOKEN-TO-SPEECH] Phát âm thanh song song ngay khi LLM sinh câu đầu tiên...")
+
+                            def on_stream_first_audio(ttfa):
+                                nonlocal first_audio_wall_sec, already_spoken
+                                already_spoken = True
+                                first_audio_wall_sec = round(time.time() - start_time, 2)
+                                self.telemetry["status"] = "SPEAKING"
+                                self.telemetry["ttfa_sec"] = first_audio_wall_sec
+                                print(
+                                    f"[*] ⚡ Token-to-Speech TTFA: TTS={ttfa}s | Pipeline={first_audio_wall_sec}s"
+                                )
+
+                            stream_res = self.tts.speak_from_token_stream(
+                                stream_prep["token_stream"](),
+                                on_first_audio_callback=on_stream_first_audio,
+                                block=play_audio,
+                                play_audio=play_audio,
+                            )
+                            rag_res = stream_prep["finalize"]()
+                            if not rag_res.get("answer") and stream_res.get("text"):
+                                rag_res["answer"] = stream_res["text"]
+                            already_spoken = True
+                            tts_synth_latency = float(
+                                stream_res.get("tts_synth_sec", stream_res.get("total_sec", 0.0))
+                            )
+                            tts_ttfa_only = float(stream_res.get("ttfa_sec", 0.0))
+                            tts_playback_duration = float(stream_res.get("playback_sec", 0.0))
+                            self.telemetry["tts_sec"] = tts_synth_latency
+                    else:
+                        rag_res = self.rag.query(
+                            effective_question,
+                            session=session,
+                            ambiguity_detector=self.ambiguity_detector,
+                        )
+                except Exception as exc:
+                    print(f"[❌ RAG ERROR] Lỗi khi truy vấn Não bộ RAG: {exc}")
+                    rag_latency = round(time.time() - start_time, 2)
+                    answer = (
+                        "Rất tiếc, hệ thống tra cứu đang gặp gián đoạn kết nối tạm thời. "
+                        "Quý công dân vui lòng thử hỏi lại sau giây lát hoặc liên hệ trực tiếp cán bộ tại quầy ạ."
+                    )
+                    sources = []
+                    found_in_docs = False
+                    source_type = "error"
+                    warning_issued = False
+                    self.telemetry["rag_sec"] = rag_latency
+                    self.telemetry["source_type"] = "error"
+                    self.telemetry["last_answer"] = answer
+                    print(f"\n[🤖 TRỢ LÝ PHẢN HỒI (DỰ PHÒNG LỖI)]:\n{answer}")
+                else:
+                    rag_latency = rag_res["latency"]["total_sec"]
+                    if rag_res.get("is_clarification"):
+                        ambig_res = rag_res.get("ambiguity_result")
+                        session.state = SessionState.AWAITING_CLARIFICATION
+                        session.pending_clarification = {
+                            "original_query": effective_question,
+                            "missing_slots": ambig_res.missing_slots if ambig_res else ["procedure_name"],
+                            "candidates": ambig_res.candidates if ambig_res else []
+                        }
+                        self.telemetry["clarification_pending"] = True
+                        self.telemetry["status"] = "AWAITING_CLARIFICATION"
+                        self.telemetry["last_answer"] = rag_res["answer"]
+
+                        answer = rag_res["answer"]
+                        sources = []
+                        found_in_docs = False
+                        source_type = "clarification"
+                        warning_issued = False
+                        is_clarification = True
+                        clarification_options = rag_res.get("clarification_options", [])
+                        print(f"\n[❓ PHÁT HIỆN MƠ HỒ (LAYER 2 VECTOR ENTROPY) - HỎI LÀM RÕ]:\n{answer}")
+                    else:
+                        answer = rag_res["answer"]
+                        sources = rag_res["sources"]
+                        found_in_docs = rag_res["found_in_docs"]
+                        source_type = rag_res.get("source_type", "local")
+                        warning_issued = rag_res.get("warning_issued", False)
+
+                        if source_type != "error":
                             session.slots.update_from_query(effective_question)
                             session.add_turn(question=effective_question, answer=answer, source_type=source_type)
                             self.telemetry["dialogue_turn"] = len(session.turns)
                             self.telemetry["pinned_procedure"] = session.slots.procedure_name or "Chưa có"
 
-                            self.telemetry["rag_sec"] = rag_latency
-                            self.telemetry["source_type"] = source_type
-                            self.telemetry["last_answer"] = answer
-                            if source_type == "web":
-                                self.telemetry["status"] = "WEB_SEARCH"
-                            
-                            print(f"\n[🤖 TRỢ LÝ PHẢN HỒI]:\n{answer}")
-                            if source_type == "web":
-                                print(f"\n[🌐 PHẠM VI DỮ LIỆU]: Tra cứu Internet (Web Search Fallback có cảnh báo).")
-                            elif sources:
-                                print(f"\n[📚 NGUỒN CĂN CỨ]: {', '.join(sources)}")
-                            else:
-                                print(f"\n[ℹ️ PHẠM VI DỮ LIỆU]: Câu hỏi nằm ngoài cơ sở dữ liệu nội bộ.")
+                        self.telemetry["rag_sec"] = rag_latency
+                        self.telemetry["source_type"] = source_type
+                        self.telemetry["last_answer"] = answer
+                        if source_type == "web":
+                            self.telemetry["status"] = "WEB_SEARCH"
 
-            # 4. Phát âm thanh giọng đọc TTS
-            tts_synth_latency = 0.0
-            tts_playback_duration = 0.0
-            
-            if speak and self.tts_enabled and answer:
+                        print(f"\n[🤖 TRỢ LÝ PHẢN HỒI]:\n{answer}")
+                        if source_type == "web":
+                            print(f"\n[🌐 PHẠM VI DỮ LIỆU]: Tra cứu Internet (Web Search Fallback có cảnh báo).")
+                        elif sources:
+                            print(f"\n[📚 NGUỒN CĂN CỨ]: {', '.join(sources)}")
+                        else:
+                            print(f"\n[ℹ️ PHẠM VI DỮ LIỆU]: Câu hỏi nằm ngoài cơ sở dữ liệu nội bộ.")
+
+            # 4. Phát âm thanh giọng đọc TTS (nếu chưa phát trực tiếp qua Token-to-Speech Stream)
+            if already_spoken:
+                response_time = (
+                    first_audio_wall_sec
+                    if first_audio_wall_sec is not None
+                    else round(time.time() - start_time, 2)
+                )
+                self.telemetry["ttfa_sec"] = response_time
+            elif speak and self.tts_enabled and answer:
                 self.telemetry["status"] = "SPEAKING"
                 if streaming_tts:
                     print(f"\n[⚡ STREAMING TTS] Phát gối đầu theo ranh giới câu (<1.5s TTFA)...")
+
                     def on_first_audio(ttfa):
-                        self.telemetry["ttfa_sec"] = ttfa
-                        print(f"[*] ⚡ TTFA (Đến âm thanh đầu tiên): {ttfa}s")
+                        nonlocal first_audio_wall_sec
+                        first_audio_wall_sec = round(time.time() - start_time, 2)
+                        self.telemetry["ttfa_sec"] = first_audio_wall_sec
+                        print(f"[*] ⚡ TTFA (Đến âm thanh đầu tiên): TTS={ttfa}s | Pipeline={first_audio_wall_sec}s")
 
                     stream_res = self.tts.speak_streaming(
                         answer,
@@ -480,17 +828,24 @@ class VoiceAgentPipeline:
                         play_audio=play_audio
                     )
                     tts_synth_latency = stream_res.get("total_sec", 0.0)
-                    response_time = stream_res.get("ttfa_sec", 0.0)
+                    tts_ttfa_only = stream_res.get("ttfa_sec", 0.0)
+                    tts_playback_duration = stream_res.get("playback_sec", 0.0)
+                    response_time = (
+                        first_audio_wall_sec
+                        if first_audio_wall_sec is not None
+                        else round(rag_latency + tts_ttfa_only, 2)
+                    )
                     self.telemetry["tts_sec"] = tts_synth_latency
                     self.telemetry["ttfa_sec"] = response_time
                 else:
                     print(f"\n[🗣️ ĐANG TỔNG HỢP GIỌNG ĐỌC] ({self.tts.voice})...")
                     synth_res = self.tts.synthesize(answer, fallback_on_error=True)
                     tts_synth_latency = synth_res["latency_sec"]
+                    tts_ttfa_only = tts_synth_latency
                     response_time = round(time.time() - start_time, 2)
                     self.telemetry["tts_sec"] = tts_synth_latency
                     self.telemetry["ttfa_sec"] = response_time
-                    
+
                     # Phát âm thanh ra loa nếu play_audio=True
                     if play_audio and synth_res["audio_path"] and synth_res["audio_path"].exists():
                         print(f"[🔊 BẮT ĐẦU PHÁT RA LOA] (Sau {response_time}s chuẩn bị)...")
@@ -502,7 +857,7 @@ class VoiceAgentPipeline:
                 self.telemetry["ttfa_sec"] = response_time
 
             total_wall_time = round(time.time() - start_time, 2)
-            
+
             return {
                 "question": question,
                 "effective_question": effective_question,
@@ -520,6 +875,7 @@ class VoiceAgentPipeline:
                     "vision_sec": rag_latency if is_visual else 0.0,
                     "tts_sec": tts_synth_latency,
                     "tts_synth_sec": tts_synth_latency,
+                    "tts_ttfa_sec": tts_ttfa_only,
                     "ttfa_sec": response_time,
                     "response_sec": response_time,
                     "playback_sec": tts_playback_duration,
@@ -527,8 +883,12 @@ class VoiceAgentPipeline:
                 }
             }
         finally:
-            self.telemetry["status"] = "STANDBY"
-            self.release_busy()
+            try:
+                self.telemetry["status"] = "STANDBY"
+            finally:
+                self.release_busy()
+            if not was_greeting_paused:
+                self.resume_proactive_greeting()
 
     def process_audio(self, audio_data: np.ndarray, speak: bool = True) -> Optional[Dict[str, Any]]:
         """
@@ -543,58 +903,85 @@ class VoiceAgentPipeline:
             return None
 
         start_roundtrip = time.time()
-        
-        # 1. Chuyển giọng nói thành văn bản (STT)
-        print("\n[🎧 ĐANG NHẬN DIỆN GIỌNG NÓI] Đưa âm thanh qua Faster-Whisper...")
-        self.telemetry["status"] = "LISTENING"
-        stt_res = self.stt.transcribe(audio_data)
-        question = stt_res["text"].strip()
-        stt_latency = stt_res["latency_sec"]
-        self.telemetry["stt_sec"] = stt_latency
-        self.telemetry["last_question"] = question
-        
-        if not question:
-            print("[⚠️ CẢNH BÁO] Không nhận diện được câu hỏi nào từ âm thanh thu được.")
-            return None
+        was_greeting_paused = self.vision_mgr.greeting_paused if self.vision_mgr else True
+        self.pause_proactive_greeting()
+        self.try_acquire_busy(reentrant=True)
+        try:
+            # 1. Chuyển giọng nói thành văn bản (STT)
+            print("\n[🎧 ĐANG NHẬN DIỆN GIỌNG NÓI] Đưa âm thanh qua Faster-Whisper...")
+            self.telemetry["status"] = "LISTENING"
+            try:
+                stt_res = self.stt.transcribe(audio_data)
+            except Exception as exc:
+                print(f"[❌ STT ERROR] Lỗi nhận diện giọng nói: {exc}")
+                return None
 
-        print(f"\n[👤 CÔNG DÂN ĐÃ NÓI]: \"{question}\" (Nhận diện trong {stt_latency}s)")
+            question = str(stt_res.get("text", "")).strip()
+            stt_latency = float(stt_res.get("latency_sec", 0.0))
+            self.telemetry["stt_sec"] = stt_latency
+            self.telemetry["last_question"] = question
 
-        # 2. Kiểm tra câu lệnh chào tạm biệt / thoát
-        if self.is_exit_command(question):
-            farewell = "Cảm ơn Quý công dân đã sử dụng dịch vụ hành chính công. Chúc Quý công dân một ngày làm việc hiệu quả và nhiều niềm vui!"
-            print(f"\n[🤖 TRỢ LÝ PHẢN HỒI]: {farewell}")
-            if speak and self.tts_enabled:
-                self.tts.speak(farewell, block=True)
-            return {
-                "question": question,
-                "answer": farewell,
-                "is_exit": True,
-                "latency": {
-                    "stt_sec": stt_latency,
-                    "rag_sec": 0.0,
-                    "tts_synth_sec": 0.5,
-                    "response_sec": round(stt_latency + 0.5, 2),
-                    "playback_sec": 5.0,
-                    "total_sec": round(time.time() - start_roundtrip, 2)
+            if not question:
+                print("[⚠️ CẢNH BÁO] Không nhận diện được câu hỏi nào từ âm thanh thu được.")
+                return None
+
+            print(f"\n[👤 CÔNG DÂN ĐÃ NÓI]: \"{question}\" (Nhận diện trong {stt_latency}s)")
+
+            # 2. Kiểm tra câu lệnh chào tạm biệt / thoát (ưu tiên phanh khẩn cấp nếu ROS Bridge đang chạy)
+            if self._should_treat_as_exit(question):
+                farewell = "Cảm ơn Quý công dân đã sử dụng dịch vụ hành chính công. Chúc Quý công dân một ngày làm việc hiệu quả và nhiều niềm vui!"
+                print(f"\n[🤖 TRỢ LÝ PHẢN HỒI]: {farewell}")
+                exit_tts_synth = 0.0
+                exit_play_sec = 0.0
+                if speak and self.tts_enabled:
+                    self.telemetry["status"] = "SPEAKING"
+                    synth_res = self.tts.synthesize(farewell, fallback_on_error=True)
+                    exit_tts_synth = float(synth_res.get("latency_sec", 0.0))
+                    if synth_res.get("audio_path") and synth_res["audio_path"].exists():
+                        t_play = time.time()
+                        self.tts.play(synth_res["audio_path"], block=True)
+                        exit_play_sec = round(time.time() - t_play, 2)
+                resp_total = round(stt_latency + exit_tts_synth, 2)
+                self.telemetry["ttfa_sec"] = resp_total
+                self.telemetry["tts_sec"] = exit_tts_synth
+                return {
+                    "question": question,
+                    "answer": farewell,
+                    "is_exit": True,
+                    "latency": {
+                        "stt_sec": stt_latency,
+                        "rag_sec": 0.0,
+                        "tts_synth_sec": exit_tts_synth,
+                        "ttfa_sec": resp_total,
+                        "response_sec": resp_total,
+                        "playback_sec": exit_play_sec,
+                        "total_sec": round(time.time() - start_roundtrip, 2)
+                    }
                 }
-            }
 
-        # 3. Chuyển tiếp câu hỏi vào RAG và TTS (Mặc định dùng Streaming TTS cho Audio)
-        res = self.process_text(question, speak=speak, streaming_tts=True)
-        res["stt_text"] = question
-        res["is_exit"] = False
-        res["latency"]["stt_sec"] = stt_latency
-        # Tính thời gian phản ứng toàn trình (từ dứt lời đến khi loa bắt đầu phát câu đầu tiên)
-        first_audio_sec = res["latency"].get("response_sec", 0.0)
-        if first_audio_sec <= 0:
-            first_audio_sec = res["latency"].get("tts_synth_sec", 0.0)
-        res["latency"]["response_sec"] = round(stt_latency + res["latency"]["rag_sec"] + first_audio_sec, 2)
-        res["latency"]["total_sec"] = round(time.time() - start_roundtrip, 2)
-        
-        # In bảng đo lường hiệu năng (Latency Benchmark)
-        self.print_latency_summary(res["latency"])
-        
-        return res
+            # 3. Chuyển tiếp câu hỏi vào RAG và TTS (Mặc định dùng Streaming TTS cho Audio)
+            res = self.process_text(question, speak=speak, streaming_tts=True)
+            res["stt_text"] = question
+            res["is_exit"] = False
+            res["latency"]["stt_sec"] = stt_latency
+            text_resp_sec = res["latency"].get("response_sec", 0.0)
+            if text_resp_sec <= 0:
+                text_resp_sec = res["latency"].get("tts_synth_sec", 0.0)
+            combined_resp = round(stt_latency + text_resp_sec, 2)
+            res["latency"]["response_sec"] = combined_resp
+            res["latency"]["ttfa_sec"] = combined_resp
+            res["latency"]["total_sec"] = round(time.time() - start_roundtrip, 2)
+            self.telemetry["ttfa_sec"] = combined_resp
+
+            # In bảng đo lường hiệu năng (Latency Benchmark)
+            self.print_latency_summary(res["latency"])
+
+            return res
+        finally:
+            self.telemetry["status"] = "STANDBY"
+            self.release_busy()
+            if not was_greeting_paused:
+                self.resume_proactive_greeting()
 
     def print_latency_summary(self, latency: Dict[str, float]):
         """In bảng tóm tắt độ trễ các công đoạn một cách trực quan."""
@@ -678,7 +1065,7 @@ class VoiceAgentPipeline:
                 if not question:
                     continue
                 
-                if question.lower() in ["q", "exit", "quit", "thoát"] or self.is_exit_command(question):
+                if question.lower() in ["q", "exit", "quit", "thoát"] or self._should_treat_as_exit(question):
                     farewell = "Cảm ơn Quý công dân đã sử dụng dịch vụ. Chào tạm biệt!"
                     print(f"\n[🤖 TRỢ LÝ]: {farewell}")
                     if self.tts_enabled:
@@ -694,11 +1081,26 @@ class VoiceAgentPipeline:
             self.resume_proactive_greeting()
 
     def cleanup(self):
-        """Giải phóng toàn bộ tài nguyên phần cứng (Camera, Audio, Thread) an toàn và không lặp lại."""
+        """Giải phóng toàn bộ tài nguyên phần cứng (Camera, Audio, Thread, ROS Bridge) an toàn và không lặp lại."""
         if getattr(self, "_is_cleaned_up", False):
             return
         self._is_cleaned_up = True
         print("[🛑 CLEANUP] Đang giải phóng tài nguyên Pipeline...")
+        if self._ros_command_dispatched and self.ros_client and self.ros_client.is_bridge_alive():
+            try:
+                self.ros_client.emergency_stop(timeout=0.3)
+            except Exception:
+                pass
+        if self.ros_monitor:
+            try:
+                self.ros_monitor.stop()
+            except Exception:
+                pass
+        if self.ros_bridge_runner:
+            try:
+                self.ros_bridge_runner.stop()
+            except Exception:
+                pass
         if self.vision_mgr:
             try:
                 self.vision_mgr.stop_monitoring()
@@ -728,10 +1130,30 @@ if __name__ == "__main__":
     vision_enabled = not args.no_vision
 
     if args.mode == "dev":
+        if str(PROTOTYPE_DIR) not in sys.path:
+            sys.path.insert(0, str(PROTOTYPE_DIR))
         from dev_mode import run_dev_dashboard
         run_dev_dashboard(tts_enabled=tts_enabled)
     else:
         pipeline = VoiceAgentPipeline(record_mode="ptt", tts_enabled=tts_enabled, vision_enabled=vision_enabled)
-        test_q = "Làm thẻ căn cước cho trẻ dưới 14 tuổi thì cần làm những gì?"
-        print(f"\n[*] Chạy thử nghiệm câu hỏi mẫu: \"{test_q}\"")
-        pipeline.process_text(test_q, speak=tts_enabled, streaming_tts=True)
+        try:
+            if args.mode == "ptt":
+                pipeline.run_interactive_voice(mode="ptt")
+            elif args.mode == "vad":
+                pipeline.run_interactive_voice(mode="vad")
+            elif args.mode == "text":
+                pipeline.run_interactive_text()
+            elif args.mode == "receptionist":
+                pipeline.resume_proactive_greeting()
+                try:
+                    input("\n[👀 ĐANG QUAN SÁT...] Nhấn [Enter] để dừng: ")
+                except (KeyboardInterrupt, EOFError):
+                    pass
+                finally:
+                    pipeline.pause_proactive_greeting()
+            else:
+                test_q = "Làm thẻ căn cước cho trẻ dưới 14 tuổi thì cần làm những gì?"
+                print(f"\n[*] Chạy thử nghiệm câu hỏi mẫu: \"{test_q}\"")
+                pipeline.process_text(test_q, speak=tts_enabled, streaming_tts=True)
+        finally:
+            pipeline.cleanup()

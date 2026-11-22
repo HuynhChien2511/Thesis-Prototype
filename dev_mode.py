@@ -51,12 +51,16 @@ class DevModeDashboard:
     """
     Bộ điều khiển trung tâm Dev Mode HUD Dashboard (Phản hồi tức thì, không giật lag).
     """
-    def __init__(self, tts_enabled: bool = True):
+    def __init__(self, tts_enabled: bool = True, vision_enabled: Optional[bool] = None):
         print("\n" + "=" * 75)
         print(" KHỞI TẠO CHẾ ĐỘ NHÀ PHÁT TRIỂN (DEVELOPER HUD DASHBOARD) ")
         print("=" * 75)
         
-        self.pipeline = VoiceAgentPipeline(record_mode="ptt", tts_enabled=tts_enabled, vision_enabled=True)
+        self.pipeline = VoiceAgentPipeline(
+            record_mode="ptt",
+            tts_enabled=tts_enabled,
+            vision_enabled=True if vision_enabled is None else vision_enabled,
+        )
         self.hud = DevHUDVisualizer(target_width=960, target_height=720)
         self.is_running = True
         
@@ -69,10 +73,26 @@ class DevModeDashboard:
         self.fps_timer = time.time()
         
         self._action_lock = threading.Lock()
+        self._telemetry_lock = threading.Lock()
+        self._mic_lock = threading.Lock()
+        self._mic_stop_event: Optional[threading.Event] = None
+
+    def _toggle_or_start_mic(self):
+        """Bật thu âm (hoặc bấm lần 2 để dừng thu âm ngay lập tức) mà không đụng stdin."""
+        with self._mic_lock:
+            if self._mic_stop_event is not None and not self._mic_stop_event.is_set():
+                print("\n[⏹️ DỪNG THU ÂM] Đang kết thúc thu âm Push-to-Talk...")
+                self._mic_stop_event.set()
+                return
+        self._dispatch_action("mic")
 
     def _dispatch_action(self, action_type: str, arg: str = ""):
         """Thực thi tác vụ trên luồng nền (Worker Thread) để không bao giờ làm đơ cửa sổ HUD."""
+        if not self._action_lock.acquire(blocking=False):
+            print("\n[⏳ HỆ THỐNG ĐANG BẬN] Đang xử lý tác vụ trước, vui lòng chờ trong giây lát...")
+            return
         if self.pipeline.is_busy():
+            self._action_lock.release()
             print("\n[⏳ HỆ THỐNG ĐANG BẬN] Đang xử lý câu hỏi trước, vui lòng chờ trong giây lát...")
             return
 
@@ -92,14 +112,32 @@ class DevModeDashboard:
                             play_audio=self.pipeline.tts_enabled,
                             streaming_tts=True
                         )
+                elif action_type == "text":
+                    print(f"\n[👤 CÂU HỎI TỰ NHẬP]: \"{arg}\"")
+                    self.pipeline.process_text(
+                        arg,
+                        speak=self.pipeline.tts_enabled,
+                        play_audio=self.pipeline.tts_enabled,
+                        streaming_tts=True
+                    )
                 elif action_type == "mic":
+                    stop_ev = threading.Event()
+                    with self._mic_lock:
+                        self._mic_stop_event = stop_ev
+                    self.pipeline.telemetry["status"] = "LISTENING"
                     print("\n" + "=" * 60)
                     print(" [🎙️ PUSH-TO-TALK ĐANG THU ÂM] Hãy nói vào micro...")
+                    print(" (Bấm [Space] trên cửa sổ HUD lần nữa hoặc ngừng nói 1.8s để xử lý)")
                     print("=" * 60)
-                    audio = self.pipeline.recorder.record_push_to_talk()
+                    try:
+                        audio = self.pipeline.recorder.record_until_event(stop_ev, silence_duration=1.8)
+                    finally:
+                        with self._mic_lock:
+                            self._mic_stop_event = None
                     if len(audio) > 0:
                         self.pipeline.process_audio(audio, speak=self.pipeline.tts_enabled)
                     else:
+                        self.pipeline.telemetry["status"] = "STANDBY"
                         print("[!] Không thu được tín hiệu âm thanh.")
                 elif action_type == "receptionist":
                     print("\n[👀 BẬT CHẾ ĐỘ LỄ TÂN] Robot đang quan sát camera để chào hỏi...")
@@ -109,21 +147,24 @@ class DevModeDashboard:
                     print("\n[⏸️ ĐÃ TẠM DỪNG CHÀO HỎI CHỦ ĐỘNG]")
             except Exception as e:
                 print(f"[❌ LỖI THỰC THI]: {e}")
+            finally:
+                self._action_lock.release()
 
-        threading.Thread(target=worker, daemon=True).start()
+        threading.Thread(target=worker, daemon=True, name=f"DevWorker-{action_type}").start()
 
     def _terminal_listener(self):
         """Luồng đọc lệnh từ Terminal chạy nền (Không làm nghẽn cửa sổ đồ họa)."""
         while self.is_running:
             try:
-                cmd = input().strip().lower()
+                raw_cmd = input().strip()
             except (KeyboardInterrupt, EOFError):
                 self.is_running = False
                 break
 
-            if not cmd:
+            if not raw_cmd:
                 continue
 
+            cmd = raw_cmd.lower()
             if cmd in ["q", "exit", "quit", "thoát"]:
                 self.is_running = False
                 break
@@ -140,23 +181,13 @@ class DevModeDashboard:
             elif cmd in ["6", "f"]:
                 self._dispatch_action("demo", "f")
             elif cmd in ["space", "mic", "talk", "noi"]:
-                self._dispatch_action("mic")
+                self._toggle_or_start_mic()
             elif cmd in ["l", "letan"]:
                 self._dispatch_action("receptionist")
             elif cmd in ["p", "pause"]:
                 self._dispatch_action("pause_greeting")
             else:
-                # Nếu người dùng gõ cả câu hỏi tự do bằng văn bản
-                print(f"\n[👤 CÂU HỎI TỰ NHẬP]: \"{cmd}\"")
-                threading.Thread(
-                    target=lambda: self.pipeline.process_text(
-                        cmd,
-                        speak=self.pipeline.tts_enabled,
-                        play_audio=self.pipeline.tts_enabled,
-                        streaming_tts=True
-                    ),
-                    daemon=True
-                ).start()
+                self._dispatch_action("text", raw_cmd)
 
     def start(self):
         """Khởi chạy Dev Mode: Vòng lặp đồ họa GUI trên luồng chính để nhận phím tắt tức thời."""
@@ -164,7 +195,7 @@ class DevModeDashboard:
         self.pipeline.pause_proactive_greeting()
 
         # Tạo luồng đọc lệnh Terminal chạy ngầm
-        term_thread = threading.Thread(target=self._terminal_listener, daemon=True)
+        term_thread = threading.Thread(target=self._terminal_listener, daemon=True, name="DevTerminalListener")
         term_thread.start()
 
         print("\n" + "=" * 75)
@@ -172,7 +203,7 @@ class DevModeDashboard:
         print("=" * 75)
         print("  [👀 CỬA SỔ HUD]: Đang hiển thị trực tiếp trên màn hình!")
         print("  [⚡ PHÍM TẮT TRỰC TIẾP TRÊN CỬA SỔ CAMERA HOẶC GÕ TERMINAL]:")
-        print("     • [Phím Space] : Nói qua Micro (Push-to-Talk)")
+        print("     • [Phím Space] : Bắt đầu / Dừng thu âm Micro (Push-to-Talk)")
         print("     • [Phím 1 / a] : Demo Thủ tục Căn cước (RAG nội bộ)")
         print("     • [Phím 2 / b] : Demo Thủ tục Visa (Adaptive Web Fallback)")
         print("     • [Phím 3 / c] : Demo Tán gẫu 'Có người yêu chưa?' (Guardrail 0.09ms)")
@@ -184,10 +215,10 @@ class DevModeDashboard:
         print("=" * 75)
         print("👉 Bạn có thể bấm thẳng phím tắt trên cửa sổ Camera, HOẶC gõ lệnh vào đây:\n")
 
-        # Khởi tạo cửa sổ OpenCV duy nhất
-        cv2.namedWindow(self.window_name, cv2.WINDOW_AUTOSIZE)
-
         try:
+            # Khởi tạo cửa sổ OpenCV duy nhất bên trong try để đảm bảo cleanup luôn chạy
+            cv2.namedWindow(self.window_name, cv2.WINDOW_AUTOSIZE)
+
             while self.is_running:
                 # 1. Lấy khung hình mới nhất từ Camera
                 frame = None
@@ -206,23 +237,30 @@ class DevModeDashboard:
                     self.frame_count = 0
                     self.fps_timer = time.time()
 
-                self.pipeline.telemetry["fps"] = self.fps
-                if detection_res:
-                    self.pipeline.telemetry["yolo_latency_ms"] = round(detection_res.inference_time_sec * 1000, 1)
+                with self._telemetry_lock:
+                    self.pipeline.telemetry["fps"] = self.fps
+                    if detection_res:
+                        self.pipeline.telemetry["yolo_latency_ms"] = round(detection_res.inference_time_sec * 1000, 1)
+                    telemetry_snapshot = dict(self.pipeline.telemetry)
 
                 # 4. Kết xuất giao diện HUD
-                rendered_frame = self.hud.render(frame, detection_res, self.pipeline.telemetry)
+                rendered_frame = self.hud.render(frame, detection_res, telemetry_snapshot)
                 
                 # 5. Hiển thị lên cửa sổ duy nhất
                 cv2.imshow(self.window_name, rendered_frame)
                 key = cv2.waitKey(20) & 0xFF
 
+                # Bắt sự kiện bấm nút [X] đóng cửa sổ GUI
+                if cv2.getWindowProperty(self.window_name, cv2.WND_PROP_VISIBLE) < 1:
+                    self.is_running = False
+                    break
+
                 # Xử lý phím tắt trực tiếp trên cửa sổ OpenCV (Phản hồi tức thì < 1ms)
                 if key in [ord('q'), ord('Q'), 27]:  # Q hoặc ESC
                     self.is_running = False
                     break
-                elif key == ord(' '):  # Phím Space: Thu âm Micro PTT
-                    self._dispatch_action("mic")
+                elif key == ord(' '):  # Phím Space: Toggle thu âm Micro PTT
+                    self._toggle_or_start_mic()
                 elif key in [ord('1'), ord('a'), ord('A')]:
                     self._dispatch_action("demo", "a")
                 elif key in [ord('2'), ord('b'), ord('B')]:
@@ -244,13 +282,19 @@ class DevModeDashboard:
             print("\n[+] Đã nhận tín hiệu dừng từ người dùng.")
         finally:
             self.is_running = False
+            with self._mic_lock:
+                if self._mic_stop_event is not None:
+                    self._mic_stop_event.set()
             self.pipeline.cleanup()
-            cv2.destroyAllWindows()
+            try:
+                cv2.destroyAllWindows()
+            except Exception:
+                pass
             print("\n[+] Đã đóng Dev Mode an toàn. Cảm ơn bạn!")
 
 
-def run_dev_dashboard(tts_enabled: bool = True):
-    dashboard = DevModeDashboard(tts_enabled=tts_enabled)
+def run_dev_dashboard(tts_enabled: bool = True, vision_enabled: Optional[bool] = None):
+    dashboard = DevModeDashboard(tts_enabled=tts_enabled, vision_enabled=vision_enabled)
     dashboard.start()
 
 

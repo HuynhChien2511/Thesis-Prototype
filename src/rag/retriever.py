@@ -86,7 +86,8 @@ class AdministrativeRAG:
         self.embedding_fn = get_embedding_model()
         self.vector_store = Chroma(
             persist_directory=str(VECTOR_DB_DIR),
-            embedding_function=self.embedding_fn
+            embedding_function=self.embedding_fn,
+            collection_metadata={"hnsw:space": "cosine"},
         )
         self.llm = get_llm_model(temperature=0.1)
         
@@ -212,22 +213,14 @@ class AdministrativeRAG:
             }
         }
 
-    def query(
+    def _prepare_retrieval(
         self,
         question: str,
         k: int = 3,
         session: Optional[Any] = None,
-        ambiguity_detector: Optional[Any] = None
+        ambiguity_detector: Optional[Any] = None,
     ) -> Dict[str, Any]:
-        """
-        Thực hiện truy vấn câu hỏi người dân (Hỗ trợ đa lượt đàm thoại Multi-turn RAG):
-        1. Tự động liên kết thủ tục đã ghim trong phiên (Session Pinned Slots) nếu câu hỏi kế tiếp
-           chứa đại từ thay thế / câu hỏi rút gọn ("cần giấy tờ gì?", "lệ phí bao nhiêu?").
-        2. Tìm kiếm k đoạn văn bản tương đồng nhất kèm relevance score trong ChromaDB.
-        3. Lọc theo similarity_threshold.
-        4. Nếu Out-of-Domain: Fallback sang Web Search (kèm Cảnh báo).
-        5. Đưa ngữ cảnh tài liệu và lịch sử đàm thoại vào LLM để suy luận câu trả lời.
-        """
+        """Thực hiện Anaphora Resolution, truy xuất ChromaDB và kiểm tra ngưỡng trước bước LLM."""
         start_total = time.time()
 
         # 0. Anaphora Resolution: Làm giàu câu truy vấn vector nếu người dân hỏi câu nối tiếp
@@ -235,7 +228,6 @@ class AdministrativeRAG:
         if session and getattr(session, "slots", None) and session.slots.procedure_name:
             proc_name = session.slots.procedure_name.strip()
             q_lower = question.lower()
-            # Nếu câu hỏi ngắn hoặc chưa nhắc lại tên thủ tục, kết hợp với tên thủ tục đã ghim
             if proc_name.lower() not in q_lower:
                 anaphora_indicators = [
                     "nó", "đó", "thủ tục này", "quy trình này", "ở đâu", "bao nhiêu",
@@ -245,7 +237,7 @@ class AdministrativeRAG:
                 if any(ind in q_lower for ind in anaphora_indicators) or len(question.split()) <= 6:
                     search_query = f"{proc_name} {question}"
                     print(f"[*] [Anaphora Resolution] Làm giàu truy vấn Vector: \"{search_query}\"")
-        
+
         # 1. Truy xuất Vector DB kèm điểm tương đồng (Relevance Scores)
         t0 = time.time()
         try:
@@ -260,33 +252,38 @@ class AdministrativeRAG:
             entropy_res = ambiguity_detector.vector_entropy_check(question, docs_with_scores, session=session)
             if entropy_res.is_ambiguous:
                 return {
-                    "question": question,
-                    "answer": entropy_res.clarification_prompt,
-                    "sources": [],
-                    "found_in_docs": False,
-                    "source_type": "clarification",
-                    "is_clarification": True,
-                    "clarification_options": entropy_res.candidates,
-                    "ambiguity_result": entropy_res,
-                    "warning_issued": False,
-                    "latency": {
-                        "retrieval_sec": round(retrieval_latency, 2),
-                        "web_search_sec": 0.0,
-                        "generation_sec": 0.0,
-                        "total_sec": round(time.time() - start_total, 2)
-                    }
+                    "status": "early_result",
+                    "result": {
+                        "question": question,
+                        "answer": entropy_res.clarification_prompt,
+                        "sources": [],
+                        "found_in_docs": False,
+                        "source_type": "clarification",
+                        "is_clarification": True,
+                        "clarification_options": entropy_res.candidates,
+                        "ambiguity_result": entropy_res,
+                        "warning_issued": False,
+                        "latency": {
+                            "retrieval_sec": round(retrieval_latency, 2),
+                            "web_search_sec": 0.0,
+                            "generation_sec": 0.0,
+                            "total_sec": round(time.time() - start_total, 2),
+                        },
+                    },
                 }
 
-        # Lọc các đoạn văn bản đạt ngưỡng tương đồng (P1 #7)
         relevant_docs = [doc for doc, score in docs_with_scores if score >= self.similarity_threshold]
 
-        # Nếu không có tài liệu nào đạt ngưỡng tương đồng (câu hỏi ngoài phạm vi dữ liệu)
         if not relevant_docs:
             if self.enable_web_search and self.web_searcher.is_configured():
-                return self.query_web_search(question, start_total, retrieval_latency)
-            else:
-                total_latency = time.time() - start_total
                 return {
+                    "status": "early_result",
+                    "result": self.query_web_search(question, start_total, retrieval_latency),
+                }
+            total_latency = time.time() - start_total
+            return {
+                "status": "early_result",
+                "result": {
                     "question": question,
                     "answer": (
                         "Hiện tại trong cơ sở dữ liệu nội bộ chưa có quy định cụ thể về vấn đề này. "
@@ -301,34 +298,86 @@ class AdministrativeRAG:
                         "retrieval_sec": round(retrieval_latency, 2),
                         "web_search_sec": 0.0,
                         "generation_sec": 0.0,
-                        "total_sec": round(total_latency, 2)
-                    }
-                }
+                        "total_sec": round(total_latency, 2),
+                    },
+                },
+            }
 
-        # Ghép ngữ cảnh từ các tài liệu đạt chuẩn
         context_parts = []
         sources = []
         for i, doc in enumerate(relevant_docs, 1):
             source_file = doc.metadata.get("source_file", "Tài liệu nội bộ")
             sources.append(source_file)
             context_parts.append(f"--- [Trích đoạn {i} - Nguồn: {source_file}] ---\n{doc.page_content}")
-            
-        context_str = "\n\n".join(context_parts)
 
-        # Lấy lịch sử hội thoại trước đó từ session (nếu có)
-        if session and hasattr(session, "get_context_prompt"):
-            conv_context = session.get_context_prompt()
-        else:
-            conv_context = "Không có (đây là câu hỏi mở đầu)."
+        conv_context = (
+            session.get_context_prompt()
+            if (session and hasattr(session, "get_context_prompt"))
+            else "Không có (đây là câu hỏi mở đầu)."
+        )
+        return {
+            "status": "ready",
+            "start_total": start_total,
+            "retrieval_latency": retrieval_latency,
+            "context_str": "\n\n".join(context_parts),
+            "conv_context": conv_context,
+            "sources": list(set(sources)),
+        }
 
-        # 2. Sinh câu trả lời qua LLM (bọc try-except chống sập do API / mạng - P1 #8)
+    def _build_local_rag_result(
+        self,
+        question: str,
+        answer: str,
+        sources: List[str],
+        api_error: bool,
+        start_total: float,
+        retrieval_latency: float,
+        generation_latency: float,
+    ) -> Dict[str, Any]:
+        total_latency = time.time() - start_total
+        found_in_docs = (
+            not api_error
+            and len(sources) > 0
+            and not answer.strip().lower().startswith("hiện tại trong cơ sở dữ liệu nội bộ chưa có quy định cụ thể")
+        )
+        return {
+            "question": question,
+            "answer": answer,
+            "sources": sources,
+            "found_in_docs": found_in_docs,
+            "source_type": "error" if api_error else "local",
+            "warning_issued": False,
+            "latency": {
+                "retrieval_sec": round(retrieval_latency, 2),
+                "web_search_sec": 0.0,
+                "generation_sec": round(generation_latency, 2),
+                "total_sec": round(total_latency, 2),
+            },
+        }
+
+    def query(
+        self,
+        question: str,
+        k: int = 3,
+        session: Optional[Any] = None,
+        ambiguity_detector: Optional[Any] = None
+    ) -> Dict[str, Any]:
+        """
+        Thực hiện truy vấn câu hỏi người dân (Hỗ trợ đa lượt đàm thoại Multi-turn RAG).
+        """
+        prep = self._prepare_retrieval(
+            question, k=k, session=session, ambiguity_detector=ambiguity_detector
+        )
+        if prep["status"] != "ready":
+            return prep["result"]
+
         t1 = time.time()
         api_error = False
         try:
             answer = self.chain.invoke({
-                "context": context_str,
+                "context": prep["context_str"],
                 "question": question,
-                "conversation_context": conv_context
+                "conversation_context": prep["conv_context"],
             })
         except Exception as e:
             print(f"[!] Lỗi khi gọi mô hình ngôn ngữ (LLM): {e}")
@@ -338,28 +387,79 @@ class AdministrativeRAG:
                 "Quý công dân vui lòng thử lại sau giây lát hoặc liên hệ cán bộ hướng dẫn tại quầy."
             )
         generation_latency = time.time() - t1
-        total_latency = time.time() - start_total
-
-        # Nhận diện xem câu trả lời có tìm thấy trong tài liệu không (loại trừ trường hợp lỗi API)
-        found_in_docs = (
-            not api_error
-            and len(sources) > 0
-            and not answer.strip().lower().startswith("hiện tại trong cơ sở dữ liệu nội bộ chưa có quy định cụ thể")
+        return self._build_local_rag_result(
+            question=question,
+            answer=answer,
+            sources=prep["sources"],
+            api_error=api_error,
+            start_total=prep["start_total"],
+            retrieval_latency=prep["retrieval_latency"],
+            generation_latency=generation_latency,
         )
 
+    def query_stream(
+        self,
+        question: str,
+        k: int = 3,
+        session: Optional[Any] = None,
+        ambiguity_detector: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """
+        Phiên bản Token-Streaming cho Token-to-Speech Pipeline (`self.chain.stream`).
+        Trả về `is_stream=False` với `result` sẵn cho câu làm rõ / từ chối / Web Fallback,
+        hoặc `is_stream=True` kèm `token_stream()` và `finalize()` để TTS tổng hợp song song.
+        """
+        prep = self._prepare_retrieval(
+            question, k=k, session=session, ambiguity_detector=ambiguity_detector
+        )
+        if prep["status"] != "ready":
+            return {"is_stream": False, "result": prep["result"]}
+
+        answer_chunks: List[str] = []
+        state = {"api_error": False, "generation_latency": 0.0}
+
+        def token_stream():
+            t1 = time.time()
+            try:
+                for chunk in self.chain.stream({
+                    "context": prep["context_str"],
+                    "question": question,
+                    "conversation_context": prep["conv_context"],
+                }):
+                    if chunk:
+                        s_chunk = chunk if isinstance(chunk, str) else str(chunk)
+                        answer_chunks.append(s_chunk)
+                        yield s_chunk
+            except Exception as e:
+                print(f"[!] Lỗi khi stream mô hình ngôn ngữ (LLM): {e}")
+                state["api_error"] = True
+                if not answer_chunks:
+                    fallback_err = (
+                        "Rất tiếc, hệ thống đang gặp gián đoạn kết nối với máy chủ AI. "
+                        "Quý công dân vui lòng thử lại sau giây lát hoặc liên hệ cán bộ hướng dẫn tại quầy."
+                    )
+                    answer_chunks.append(fallback_err)
+                    yield fallback_err
+            finally:
+                state["generation_latency"] = time.time() - t1
+
+        def finalize() -> Dict[str, Any]:
+            full_answer = "".join(answer_chunks).strip()
+            return self._build_local_rag_result(
+                question=question,
+                answer=full_answer,
+                sources=prep["sources"],
+                api_error=state["api_error"],
+                start_total=prep["start_total"],
+                retrieval_latency=prep["retrieval_latency"],
+                generation_latency=state["generation_latency"],
+            )
+
         return {
-            "question": question,
-            "answer": answer,
-            "sources": list(set(sources)),
-            "found_in_docs": found_in_docs,
-            "source_type": "local",
-            "warning_issued": False,
-            "latency": {
-                "retrieval_sec": round(retrieval_latency, 2),
-                "web_search_sec": 0.0,
-                "generation_sec": round(generation_latency, 2),
-                "total_sec": round(total_latency, 2)
-            }
+            "is_stream": True,
+            "sources": prep["sources"],
+            "token_stream": token_stream,
+            "finalize": finalize,
         }
 
 

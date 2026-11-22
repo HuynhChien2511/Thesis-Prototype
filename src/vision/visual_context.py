@@ -2,9 +2,10 @@
 Module Quản lý Ngữ cảnh Thị giác & Multimodal VQA (Visual Question Answering).
 Kết nối luồng Camera và Bộ nhận diện YOLO với Não bộ LLM:
   1. Giám sát thời gian thực người đến gần để kích hoạt chào hỏi chủ động (Proactive Greeting).
-  2. Phát hiện câu hỏi liên quan đến thị giác để chụp ảnh gửi vào Gemini 2.5 Flash.
+  2. Phát hiện câu hỏi liên quan đến thị giác để chụp ảnh gửi vào Gemini Multimodal Vision.
 """
 import io
+import re
 import time
 import base64
 import threading
@@ -26,12 +27,18 @@ from ..config import (
     PROACTIVE_COOLDOWN_SEC
 )
 
-# Từ khóa nhận biết người dùng đang đặt câu hỏi về thị giác / không gian trước mặt
+# Từ khóa & biểu thức nhận biết người dùng đang đặt câu hỏi về thị giác / không gian trước mặt
+# (Tránh bắt nhầm cụm hành chính: "xem hộ chiếu", "xem hộ khẩu", "thông báo gì", "báo cáo gì")
 VISUAL_QUERY_KEYWORDS = [
     "thấy gì", "trước mặt", "nhìn thấy", "nhìn giúp", "nhìn xem",
-    "xem hộ", "xem giúp", "đây là gì", "giấy này", "tờ này", "cầm gì",
-    "bao nhiêu người", "mấy người", "ai đây", "áo gì", "màu gì",
-    "ở đâu trong phòng", "vật gì", "đang làm gì"
+    "xem hộ tôi", "xem hộ em", "xem hộ mình", "xem giúp tôi", "xem giúp em",
+    "đây là gì", "giấy này", "tờ này", "cầm gì",
+    "bao nhiêu người", "mấy người", "ai đây", "mặc áo gì", "áo màu gì",
+    "màu gì", "ở đâu trong phòng", "vật gì", "đang làm gì"
+]
+_VISUAL_QUERY_PATTERNS = [
+    re.compile(r"\bxem\s+(?:hộ|giúp)(?!\s*(?:chiếu|khẩu|tịch|nghèo))\b", re.IGNORECASE),
+    re.compile(r"\bmặc\s+áo\s+gì\b|\báo\s+(?:tôi|mình|anh|chị|em|này|kia|đó)\s+màu\s+gì\b", re.IGNORECASE),
 ]
 
 
@@ -63,6 +70,7 @@ class VisionContextManager:
         
         # Client Gemini Vision
         self._genai_client = None
+        self._client_lock = threading.Lock()
 
     def pause_greeting(self):
         """Tạm dừng kích hoạt chào hỏi (dùng khi người dùng đang đàm thoại)."""
@@ -163,7 +171,7 @@ class VisionContextManager:
         for kw in VISUAL_QUERY_KEYWORDS:
             if kw in clean_q:
                 return True
-        return False
+        return any(pat.search(clean_q) for pat in _VISUAL_QUERY_PATTERNS)
 
     def capture_frame_jpeg(self) -> Optional[bytes]:
         """Chụp 1 khung hình hiện tại từ Camera và nén thành byte JPEG."""
@@ -177,7 +185,7 @@ class VisionContextManager:
 
     def ask_multimodal_vision(self, question: str, jpeg_bytes: Optional[bytes] = None) -> Dict[str, Any]:
         """
-        Gửi câu hỏi và hình ảnh camera trực tiếp tới mô hình Gemini 2.5 Flash để thị giác giải đáp.
+        Gửi câu hỏi và hình ảnh camera trực tiếp tới mô hình Gemini Multimodal Vision để thị giác giải đáp.
         """
         import time
         t_start = time.time()
@@ -196,8 +204,10 @@ class VisionContextManager:
             from google import genai
             from google.genai import types
 
-            if self._genai_client is None:
-                self._genai_client = genai.Client(api_key=GOOGLE_API_KEY)
+            with self._client_lock:
+                if self._genai_client is None:
+                    self._genai_client = genai.Client(api_key=GOOGLE_API_KEY)
+                client = self._genai_client
 
             system_instruction = (
                 "Bạn là Robot Trợ lý Hành chính công thông minh có gắn Camera trước ngực. "
@@ -206,7 +216,7 @@ class VisionContextManager:
                 "Nếu là giấy tờ tùy thân, hãy đọc và giải thích loại giấy tờ hoặc thủ tục liên quan."
             )
 
-            response = self._genai_client.models.generate_content(
+            response = client.models.generate_content(
                 model=GEMINI_MODEL,
                 contents=[
                     types.Part.from_bytes(data=jpeg_bytes, mime_type="image/jpeg"),

@@ -10,6 +10,7 @@ Kiểm tra:
 """
 import unittest
 import sys
+import tempfile
 from pathlib import Path
 from unittest.mock import patch, MagicMock
 
@@ -17,23 +18,20 @@ PROTOTYPE_DIR = Path(__file__).resolve().parent.parent
 if str(PROTOTYPE_DIR) not in sys.path:
     sys.path.append(str(PROTOTYPE_DIR))
 
+import src.audio.tts as tts_mod
 from src.audio.local_tts import LocalTTSEngine, generate_offline_chime
 from src.audio.tts import TextToSpeech
 
 
 class TestLocalTTS(unittest.TestCase):
     def setUp(self):
+        self._tmp_dir = tempfile.TemporaryDirectory(prefix="test_local_tts_")
+        self.tmp_root = Path(self._tmp_dir.name)
         self.engine = LocalTTSEngine()
         self.tts = TextToSpeech(engine_mode="local")
-        self.created_files = []
 
     def tearDown(self):
-        for f in self.created_files:
-            if f and Path(f).exists():
-                try:
-                    Path(f).unlink()
-                except Exception:
-                    pass
+        self._tmp_dir.cleanup()
 
     def test_local_tts_initialization(self):
         """TC-L01: Kiểm tra khởi tạo LocalTTSEngine và thông tin trạng thái các engine."""
@@ -44,16 +42,19 @@ class TestLocalTTS(unittest.TestCase):
         self.assertIsInstance(status["windows_sapi"]["available"], bool)
 
     def test_local_tts_synthesize_speech(self):
-        """TC-L02: Kiểm tra tổng hợp câu nói cục bộ không cần internet."""
+        """TC-L02: Kiểm tra tổng hợp câu nói cục bộ thật (không chấp nhận lọt âm chuông nếu có engine thật)."""
+        status = self.engine.get_status()
         text = "Thủ tục cấp thẻ căn cước tại bộ phận Một cửa."
-        out_file = PROTOTYPE_DIR / "data" / "test_unit_local.wav"
-        self.created_files.append(out_file)
+        out_file = self.tmp_root / "test_unit_local.wav"
 
         res = self.engine.synthesize(text, output_path=out_file)
         self.assertIsNotNone(res["audio_path"])
         self.assertTrue(Path(res["audio_path"]).exists())
         self.assertGreater(Path(res["audio_path"]).stat().st_size, 500)
-        self.assertIn(res["engine"], ["piper_onnx", "windows_sapi", "offline_chime"])
+        if status["piper_onnx"]["available"] or status["windows_sapi"]["available"]:
+            self.assertIn(res["engine"], ["piper_onnx", "windows_sapi"])
+        else:
+            self.assertEqual(res["engine"], "offline_chime")
 
     def test_local_tts_empty_text(self):
         """TC-L03: Kiểm tra xử lý an toàn khi đầu vào rỗng."""
@@ -63,45 +64,70 @@ class TestLocalTTS(unittest.TestCase):
         self.assertEqual(res["engine"], "none")
 
     def test_text_to_speech_local_mode(self):
-        """TC-L04: Kiểm tra TextToSpeech hoạt động ở chế độ thuần Offline."""
-        out_file = PROTOTYPE_DIR / "data" / "test_unit_tts_local.wav"
-        self.created_files.append(out_file)
+        """TC-L04: Kiểm tra TextToSpeech hoạt động ở chế độ thuần Offline trong thư mục tạm."""
+        status = self.tts.local_engine.get_status()
+        out_file = self.tmp_root / "test_unit_tts_local.wav"
 
         res = self.tts.synthesize("Xin chào công dân", output_path=out_file)
         self.assertIsNotNone(res["audio_path"])
         self.assertTrue(Path(res["audio_path"]).exists())
+        if status["piper_onnx"]["available"] or status["windows_sapi"]["available"]:
+            self.assertIn(res.get("engine"), ["piper_onnx", "windows_sapi"])
 
     def test_hybrid_auto_switch_on_edge_failure(self):
-        """TC-L05: Kiểm tra cơ chế Hybrid tự động chuyển sang Local TTS khi Edge-TTS lỗi."""
+        """TC-L05: Kiểm tra cơ chế Hybrid gọi Edge thật (mock Communicate lỗi mạng) rồi tự chuyển sang Local TTS."""
         hybrid_tts = TextToSpeech(engine_mode="hybrid")
-        out_file = PROTOTYPE_DIR / "data" / "test_unit_hybrid_fallback.wav"
-        self.created_files.append(out_file)
+        out_file = self.tmp_root / "test_unit_hybrid_fallback.mp3"
+        dummy_last = self.tmp_root / "last_tts.mp3"
+        local_wav = self.tmp_root / "test_unit_hybrid_fallback.wav"
+        local_wav.write_bytes(b"RIFF" + b"\x00" * 1000)
+
+        edge_attempts = 0
+
+        class BrokenCommunicate:
+            def __init__(self, text, voice, rate, pitch):
+                pass
+
+            async def save(self, _path):
+                nonlocal edge_attempts
+                edge_attempts += 1
+                raise ConnectionResetError("Simulated socket reset")
 
         mock_local_res = {
-            "audio_path": out_file,
+            "audio_path": local_wav,
             "cleaned_text": "Câu hỏi thử nghiệm chuyển mạch.",
             "latency_sec": 0.15,
-            "engine": "piper_onnx"
+            "engine": "piper_onnx",
         }
-        # Tạo file giả lập để kiểm tra tồn tại
-        out_file.write_bytes(b"RIFF" + b"\x00" * 1000)
 
-        # Giả lập Edge-TTS rớt mạng hoàn toàn qua asyncio.run
-        with patch("asyncio.run", side_effect=ConnectionResetError("Socket reset")), \
-             patch.object(hybrid_tts.local_engine, "synthesize", return_value=mock_local_res):
+        with patch.object(tts_mod, "DEFAULT_TTS_AUDIO", dummy_last), \
+             patch("edge_tts.Communicate", side_effect=BrokenCommunicate), \
+             patch.object(hybrid_tts.local_engine, "synthesize", return_value=mock_local_res) as mock_local:
             res = hybrid_tts.synthesize("Câu hỏi thử nghiệm chuyển mạch.", output_path=out_file, fallback_on_error=True)
-            self.assertTrue(res.get("is_fallback", False))
-            self.assertIsNotNone(res["audio_path"])
-            self.assertEqual(res["engine"], "piper_onnx")
+
+        self.assertGreaterEqual(edge_attempts, 1)
+        mock_local.assert_called_once()
+        self.assertTrue(res.get("is_fallback", False))
+        self.assertEqual(res["audio_path"], local_wav)
+        self.assertEqual(res["engine"], "piper_onnx")
 
     def test_offline_chime_generation(self):
         """TC-L06: Kiểm tra tạo âm báo Chime 24kHz bằng thư viện chuẩn wave + math."""
-        out_file = PROTOTYPE_DIR / "data" / "test_unit_chime.wav"
-        self.created_files.append(out_file)
-
+        out_file = self.tmp_root / "test_unit_chime.wav"
         chime_path = generate_offline_chime(out_file)
         self.assertTrue(chime_path.exists())
         self.assertGreater(chime_path.stat().st_size, 1000)
+
+    def test_local_tts_chime_fallback_when_no_speech_engine(self):
+        """TC-L07: Kiểm tra tiêm lỗi cả Piper và SAPI -> LocalTTSEngine mới hạ cấp về offline_chime."""
+        engine = LocalTTSEngine()
+        engine.sapi_available = False
+        out_file = self.tmp_root / "fallback_only.wav"
+        with patch.object(engine, "_check_piper_availability", return_value=False):
+            res = engine.synthesize("Kiểm tra fallback khi mất cả hai engine.", output_path=out_file)
+        self.assertEqual(res["engine"], "offline_chime")
+        self.assertTrue(Path(res["audio_path"]).exists())
+        self.assertGreater(Path(res["audio_path"]).stat().st_size, 1000)
 
 
 if __name__ == "__main__":

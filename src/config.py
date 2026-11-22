@@ -37,7 +37,7 @@ LLM_PROVIDER = os.getenv("LLM_PROVIDER", "gemini").lower()
 
 # Google Gemini Configuration
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "")
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-1.5-flash")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-flash-lite-latest")
 GEMINI_EMBEDDING_MODEL = os.getenv("GEMINI_EMBEDDING_MODEL", "models/gemini-embedding-001")
 
 # OpenAI Configuration
@@ -53,7 +53,7 @@ OLLAMA_EMBEDDING_MODEL = os.getenv("OLLAMA_EMBEDDING_MODEL", "bge-m3")
 # RAG parameters
 CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "800"))
 CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "150"))
-SIMILARITY_THRESHOLD = float(os.getenv("SIMILARITY_THRESHOLD", "0.55"))
+SIMILARITY_THRESHOLD = float(os.getenv("SIMILARITY_THRESHOLD", "0.70"))
 
 # Audio & STT Settings
 AUDIO_SAMPLE_RATE = int(os.getenv("AUDIO_SAMPLE_RATE", "16000"))
@@ -90,10 +90,10 @@ def _resolve_yolo_model_path() -> str:
     # Tìm kiếm tự động ở các vị trí khả dĩ
     candidate_1 = PROTOTYPE_DIR / "yolov8n.pt"
     candidate_2 = PROTOTYPE_DIR.parent / "yolov8n.pt"
-    if candidate_1.exists():
-        return str(candidate_1)
-    if candidate_2.exists():
-        return str(candidate_2)
+    candidate_3 = PROTOTYPE_DIR.parent / "archive" / "yolov8n.pt"
+    for cand in (candidate_1, candidate_2, candidate_3):
+        if cand.exists():
+            return str(cand)
     return str(candidate_1)
 
 YOLO_MODEL_PATH = _resolve_yolo_model_path()
@@ -103,6 +103,12 @@ PERSON_CONFIDENCE_THRESHOLD = float(os.getenv("PERSON_CONFIDENCE_THRESHOLD", "0.
 PROACTIVE_GREETING_ENABLED = os.getenv("PROACTIVE_GREETING_ENABLED", "true").lower() in ("true", "1", "yes")
 PROACTIVE_GREETING_RATIO = float(os.getenv("PROACTIVE_GREETING_RATIO", "0.20"))  # bbox area / frame area
 PROACTIVE_COOLDOWN_SEC = float(os.getenv("PROACTIVE_COOLDOWN_SEC", "20.0"))
+
+# ROS 2 IPC Bridge Settings (Sprint 5 - Heterogeneous Windows AI <-> WSL 2 ROS 2)
+ROS_BRIDGE_ENABLED = os.getenv("ROS_BRIDGE_ENABLED", "true").lower() in ("true", "1", "yes")
+ROS_BRIDGE_HOST = os.getenv("ROS_BRIDGE_HOST", "127.0.0.1")
+ROS_BRIDGE_PORT = int(os.getenv("ROS_BRIDGE_PORT", "8765"))
+ROS_BRIDGE_AUTO_START = os.getenv("ROS_BRIDGE_AUTO_START", "false").lower() in ("true", "1", "yes")
 
 
 def get_embedding_model():
@@ -144,7 +150,9 @@ def get_llm_model(temperature: float = 0.1):
         return ChatGoogleGenerativeAI(
             model=GEMINI_MODEL,
             google_api_key=api_key,
-            temperature=temperature
+            temperature=temperature,
+            timeout=25,
+            max_retries=2
         )
     elif LLM_PROVIDER == "openai":
         from langchain_openai import ChatOpenAI

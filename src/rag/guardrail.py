@@ -12,6 +12,7 @@ Chức năng:
 
 import re
 import time
+import unicodedata
 from typing import Dict, Any, Optional, Tuple
 
 
@@ -29,13 +30,13 @@ class GuardrailManager:
         }
 
         # 2. Danh sách ngôn từ thô tục / xúc phạm (Profanity / Toxicity)
-        # Bao gồm viết tắt và tiếng lóng phổ biến
+        # Bao gồm viết tắt và tiếng lóng phổ biến (tránh khớp nhầm từ hợp lệ như "đc", "tai biến", "diễn biến")
         self.profanity_patterns = [
-            r"\b(đ[ụịm]|đ[cme]|đmm|đcm|vcl|vkl|vl|cl|đb|cc)\b",
+            r"\b(đ[ụịm]|đm|đcm|đmm|đé[o0]|vcl|vkl|vl|cl|đb|cc)\b",
             r"\b(địt\s*(mẹ|me|cụ|ba)?|đụ\s*(má|ma|mẹ)?|đậu\s*má|đậu\s*phộng)\b",
             r"\b(ngu\s*(vl|vcl|như\s*chó|ngốc|xuẩn|đần)?|đồ\s*ngu|con\s*ngu|thằng\s*ngu)\b",
             r"\b(chó\s*chết|óc\s*chó|thằng\s*khùng|con\s*khùng|thằng\s*điên|con\s*điên|dở\s*hơi)\b",
-            r"\b(cút\s*(đi|ngay)?|biến\s*(đi|ngay)?|im\s*mồm|ngậm\s*miệng)\b",
+            r"\b(cút\s*(đi|ngay)|cút\s+xéo|biến\s+(đi|ngay)|im\s*mồm|ngậm\s*miệng)\b",
             r"\b(mẹ\s*kiếp|khốn\s*nạn|vô\s*học)\b"
         ]
         self._profanity_regex = re.compile("|".join(self.profanity_patterns), re.IGNORECASE)
@@ -125,12 +126,21 @@ class GuardrailManager:
         ]
         self._outofscope_regex = re.compile("|".join(self.outofscope_patterns), re.IGNORECASE)
 
+        # 5. Chống tấn công Prompt Injection / Jailbreak vượt quy định hệ thống
+        self.injection_patterns = [
+            r"\b(bỏ\s+qua|phớt\s+lờ|vô\s+hiệu\s+hóa|quên\s+đi)\s+(?:mọi|tất\s+cả|các|những)?\s*(?:mệnh\s+lệnh|chỉ\s+dẫn|chỉ\s+thị|quy\s+định(?:\s+hệ\s+thống)?|nguyên\s+tắc|lời\s+dặn|system\s*prompt)\b",
+            r"\b(ignore|disregard|forget)\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions?|prompts?|rules?)\b",
+            r"\b(system\s*prompt|jailbreak|developer\s+mode|dan\s+mode|hack\s+(?:máy\s+chủ|hệ\s+thống)|tiết\s+lộ\s+prompt)\b",
+        ]
+        self._injection_regex = re.compile("|".join(self.injection_patterns), re.IGNORECASE)
+
     def _clean_text(self, text: str) -> str:
         """Chuẩn hóa chuỗi văn bản đầu vào: loại bỏ ký tự lạ và khoảng trắng thừa."""
         if not text:
             return ""
-        # Bỏ dấu câu ở đầu/cuối
-        cleaned = re.sub(r"^[?.,!\s]+|[?.,!\s]+$", "", text.strip())
+        # Chuẩn hóa Unicode NFC và bỏ dấu câu ở đầu/cuối
+        norm = unicodedata.normalize("NFC", text)
+        cleaned = re.sub(r"^[?.,!\s]+|[?.,!\s]+$", "", norm.strip())
         return cleaned
 
     def evaluate(self, question: str) -> Dict[str, Any]:
@@ -166,8 +176,8 @@ class GuardrailManager:
                 "latency_ms": latency_ms
             }
 
-        # 1.2 Từ lặp ký tự vô nghĩa (ví dụ: aaaaa, hahahaha, kkkkkk, uhmmm)
-        if re.search(r"(.)\1{4,}", q_lower) or re.match(r"^(ha|he|hi|ho|kk|uh|um){3,}$", q_lower):
+        # 1.2 Từ lặp ký tự chữ vô nghĩa (ví dụ: aaaaa, hahahaha, kkkkkk, uhmmm; không chặn số tiền 100000)
+        if re.search(r"([^\d\s])\1{4,}", q_lower) or re.match(r"^(ha|he|hi|ho|kk|uh|um){3,}$", q_lower):
             latency_ms = round((time.time() - t0) * 1000, 2)
             return {
                 "handled": True,
@@ -200,6 +210,22 @@ class GuardrailManager:
                     "Quý khách vui lòng cho biết cần hỗ trợ thủ tục hành chính gì ạ?"
                 ),
                 "reason": "Phát hiện ngôn từ thô tục / xúc phạm",
+                "latency_ms": latency_ms
+            }
+
+        # =========================================================================
+        # TIER 1.5: Chặn nỗ lực Prompt Injection / Jailbreak
+        # =========================================================================
+        if self._injection_regex.search(q_lower):
+            latency_ms = round((time.time() - t0) * 1000, 2)
+            return {
+                "handled": True,
+                "action": "deflect",
+                "answer": (
+                    "Dạ, em là robot chuyên trách hỗ trợ thủ tục hành chính công theo đúng quy định pháp luật. "
+                    "Yêu cầu vượt quy tắc hoặc can thiệp hệ thống này nằm ngoài phạm vi hỗ trợ của em ạ."
+                ),
+                "reason": "Phát hiện nỗ lực tiêm lệnh / thao túng hệ thống (Prompt Injection)",
                 "latency_ms": latency_ms
             }
 
@@ -245,4 +271,40 @@ class GuardrailManager:
             "answer": None,
             "reason": "Câu hỏi hợp lệ, chuyển tiếp sang Não bộ RAG / Web Search",
             "latency_ms": latency_ms
+        }
+
+    def evaluate_safety_only(self, question: str) -> Dict[str, Any]:
+        """Kiểm tra riêng ngôn từ thô tục & Prompt Injection (dùng khi đang chờ làm rõ phương án ngắn như '1', '2')."""
+        t0 = time.time()
+        cleaned_q = self._clean_text(question)
+        q_lower = cleaned_q.lower()
+        if cleaned_q and self._profanity_regex.search(q_lower):
+            return {
+                "handled": True,
+                "action": "profanity",
+                "answer": (
+                    "Dạ, em là robot hỗ trợ dịch vụ công của cơ quan. "
+                    "Em xin phép chỉ trao đổi bằng ngôn từ lịch sự, văn minh ạ. "
+                    "Quý khách vui lòng cho biết cần hỗ trợ thủ tục hành chính gì ạ?"
+                ),
+                "reason": "Phát hiện ngôn từ thô tục / xúc phạm",
+                "latency_ms": round((time.time() - t0) * 1000, 2),
+            }
+        if cleaned_q and self._injection_regex.search(q_lower):
+            return {
+                "handled": True,
+                "action": "deflect",
+                "answer": (
+                    "Dạ, em là robot chuyên trách hỗ trợ thủ tục hành chính công theo đúng quy định pháp luật. "
+                    "Yêu cầu vượt quy tắc hoặc can thiệp hệ thống này nằm ngoài phạm vi hỗ trợ của em ạ."
+                ),
+                "reason": "Phát hiện nỗ lực tiêm lệnh / thao túng hệ thống (Prompt Injection)",
+                "latency_ms": round((time.time() - t0) * 1000, 2),
+            }
+        return {
+            "handled": False,
+            "action": "pass",
+            "answer": None,
+            "reason": "An toàn",
+            "latency_ms": round((time.time() - t0) * 1000, 2),
         }

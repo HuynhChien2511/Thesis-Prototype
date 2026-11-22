@@ -58,7 +58,7 @@ def run_streaming_demo(play_audio: bool = False, simulate: bool = False):
 
     # BƯỚC 2: Khởi tạo TTS Engine
     print("\n[BƯỚC 2/4] 🗣️  Khởi tạo bộ tổng hợp giọng nói (Edge-TTS vi-VN-HoaiMyNeural)...")
-    tts = TextToSpeech()
+    tts = TextToSpeech(engine_mode="hybrid" if simulate else None)
     chime_path = generate_offline_chime()
 
     ttfa_recorded = None
@@ -75,7 +75,7 @@ def run_streaming_demo(play_audio: bool = False, simulate: bool = False):
         # Trong chế độ mô phỏng kiểm chuẩn:
         # Giả lập synthesis câu 1 trong 0.45s, các câu sau tổng hợp ngầm 0.35s
         synth_counter = 0
-        def mock_synth(text_clause):
+        def mock_synth(text_clause, *args, **kwargs):
             nonlocal synth_counter
             synth_counter += 1
             idx = synth_counter
@@ -85,7 +85,8 @@ def run_streaming_demo(play_audio: bool = False, simulate: bool = False):
             return {
                 "audio_path": chime_path,
                 "cleaned_text": text_clause,
-                "latency_sec": sim_delay
+                "latency_sec": sim_delay,
+                "is_fallback": False,
             }
 
         with patch.object(tts, "synthesize", side_effect=mock_synth), \
@@ -129,6 +130,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     should_play = args.play and not args.silent
-    # Mặc định bật simulate nếu không truyền cờ --play trực tiếp để tránh timeout sandbox
-    is_sim = args.simulate or not args.play
+    # Chỉ chạy chế độ mô phỏng khi truyền --simulate (hoặc không truyền cả --play lẫn --silent)
+    is_sim = args.simulate or (not args.play and not args.silent)
     run_streaming_demo(play_audio=should_play, simulate=is_sim)

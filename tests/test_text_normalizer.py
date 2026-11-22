@@ -74,14 +74,17 @@ class TestTextNormalizer(unittest.TestCase):
         self.assertIn("nam hoặc nữ", cleaned)
 
     def test_7_disclaimer_and_url_removal(self):
-        """Kiểm tra Hộp Cảnh báo Internet được chuyển thành câu mở đầu tự nhiên và xóa URL thô."""
+        """Kiểm tra Hộp Cảnh báo Internet, liên kết Markdown [tên](url) và tỉ lệ không bị hiểu nhầm năm."""
         raw_text = (
             "⚠️ CẢNH BÁO TRA CỨU INTERNET: Thông tin chưa có trong nội bộ.\n\n"
-            "Hôm nay trời nắng đẹp.\n\n"
+            "Xem [Luật Cư trú](https://dichvucong.gov.vn/cu-tru) với tỉ lệ 1/1000.\n\n"
             "📚 NGUỒN TRA CỨU:\n- https://dichvucong.gov.vn/thong-bao"
         )
         normalized = normalize_for_tts(raw_text)
         self.assertNotIn("https://", normalized)
+        self.assertNotIn("[Luật Cư trú](", normalized)
+        self.assertIn("Luật Cư trú", normalized)
+        self.assertIn("1 trên 1000", normalized)
         self.assertNotIn("📚 NGUỒN TRA CỨU", normalized)
         self.assertIn("Lưu ý: Thông tin sau được tôi tra cứu từ internet", normalized)
 

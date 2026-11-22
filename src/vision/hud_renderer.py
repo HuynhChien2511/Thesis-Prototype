@@ -6,9 +6,10 @@ Hiển thị trực tiếp trên cửa sổ Camera:
   - Phụ đề đối thoại thời gian thực (Câu hỏi công dân & Lời đáp của Robot trợ lý).
   - Hỗ trợ hiển thị tiếng Việt có dấu sắc nét bằng Pillow và Windows TrueType Fonts.
 """
+import textwrap
 import time
 from pathlib import Path
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Tuple
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -120,12 +121,13 @@ class DevHUDVisualizer:
         if detection_result and detection_result.tracked_persons:
             tracked_persons = detection_result.tracked_persons
 
+        bbox_labels: List[Tuple[int, int, str, str]] = []
         for person in tracked_persons:
             bbox = person.bbox
-            x1 = int(bbox[0] * scale_x)
-            y1 = int(bbox[1] * scale_y)
-            x2 = int(bbox[2] * scale_x)
-            y2 = int(bbox[3] * scale_y)
+            x1 = max(0, int(bbox[0] * scale_x))
+            y1 = max(0, int(bbox[1] * scale_y))
+            x2 = min(self.width - 1, int(bbox[2] * scale_x))
+            y2 = min(self.height - 1, int(bbox[3] * scale_y))
 
             # Phân màu: Xanh lá nếu đã chào; Cam nếu là khách mới
             if person.is_greeted:
@@ -138,11 +140,10 @@ class DevHUDVisualizer:
                 status_txt = "KHÁCH MỚI"
 
             # Vẽ khung chữ nhật bo góc phong cách Robotics
-            box_thickness = 2
-            cv2.rectangle(canvas, (x1, y1), (x2, y2), color, box_thickness)
-            
+            cv2.rectangle(canvas, (x1, y1), (x2, y2), color, 2)
+
             # Vẽ các góc nhọn (Corner Bracket Accents) tạo hiệu ứng hiện đại
-            corner_len = min(22, max(8, int((x2 - x1) * 0.15)))
+            corner_len = min(22, max(8, int(max(1, x2 - x1) * 0.15)))
             cv2.line(canvas, (x1, y1), (x1 + corner_len, y1), color, 4)
             cv2.line(canvas, (x1, y1), (x1, y1 + corner_len), color, 4)
             cv2.line(canvas, (x2, y1), (x2 - corner_len, y1), color, 4)
@@ -152,36 +153,40 @@ class DevHUDVisualizer:
             cv2.line(canvas, (x2, y2), (x2 - corner_len, y2), color, 4)
             cv2.line(canvas, (x2, y2), (x2, y2 - corner_len), color, 4)
 
-            # Thẻ thông tin phía trên BBox
-            tag_w = min(230, max(160, x2 - x1))
+            # Thẻ thông tin phía trên BBox (chỉ blend vùng ROI, tránh copy toàn khung hình)
+            tag_w = min(230, max(165, x2 - x1))
             tag_h = 42
             tag_y1 = max(65, y1 - tag_h - 4)
-            tag_y2 = tag_y1 + tag_h
-            tag_x2 = min(self.width - 10, x1 + tag_w)
+            tag_y2 = min(self.height - 1, tag_y1 + tag_h)
+            tag_x1 = min(x1, max(0, self.width - tag_w - 10))
+            tag_x2 = min(self.width - 10, tag_x1 + tag_w)
 
-            overlay = canvas.copy()
-            cv2.rectangle(overlay, (x1, tag_y1), (tag_x2, tag_y2), tag_bg, -1)
-            cv2.addWeighted(overlay, 0.85, canvas, 0.15, 0, canvas)
-            cv2.rectangle(canvas, (x1, tag_y1), (tag_x2, tag_y2), color, 1)
+            if tag_x2 > tag_x1 and tag_y2 > tag_y1:
+                roi = canvas[tag_y1:tag_y2, tag_x1:tag_x2]
+                bg_patch = np.full_like(roi, tag_bg, dtype=np.uint8)
+                cv2.addWeighted(bg_patch, 0.85, roi, 0.15, 0, roi)
+                cv2.rectangle(canvas, (tag_x1, tag_y1), (tag_x2, tag_y2), color, 1)
 
-            # Text trong thẻ
-            header_txt = f"TRACK ID #{person.track_id} | {status_txt}"
-            sub_txt = f"Tin cậy: {person.confidence*100:.0f}% | Size: {person.area_ratio*100:.1f}%"
-            cv2.putText(canvas, header_txt, (x1 + 6, tag_y1 + 18), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1, cv2.LINE_AA)
-            cv2.putText(canvas, sub_txt, (x1 + 6, tag_y1 + 34), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (220, 240, 255), 1, cv2.LINE_AA)
+                header_txt = f"TRACK ID #{person.track_id} | {status_txt}"
+                sub_txt = f"Tin cậy: {person.confidence*100:.0f}% | Size: {person.area_ratio*100:.1f}%"
+                bbox_labels.append((tag_x1 + 6, tag_y1 + 4, header_txt, sub_txt))
 
         # -------------------------------------------------------------
         # 2. VẼ THANH HEADER TRÊN CÙNG (TOP HUD BAR)
         # -------------------------------------------------------------
         header_h = 58
-        top_overlay = canvas.copy()
-        cv2.rectangle(top_overlay, (0, 0), (self.width, header_h), (16, 20, 26), -1)
-        cv2.addWeighted(top_overlay, 0.85, canvas, 0.15, 0, canvas)
+        hdr_roi = canvas[0:header_h, 0:self.width]
+        hdr_bg = np.full_like(hdr_roi, (16, 20, 26), dtype=np.uint8)
+        cv2.addWeighted(hdr_bg, 0.85, hdr_roi, 0.15, 0, hdr_roi)
         cv2.line(canvas, (0, header_h), (self.width, header_h), (40, 75, 110), 1)
 
-        # Chuyển sang Pillow để vẽ text tiếng Việt sắc nét
+        # Chuyển sang Pillow để vẽ text tiếng Việt sắc nét (bao gồm nhãn Bounding Box)
         pil_img = Image.fromarray(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB))
         draw = ImageDraw.Draw(pil_img)
+
+        for lx, ly, h_txt, s_txt in bbox_labels:
+            draw.text((lx, ly), h_txt, font=self.font_small, fill=(255, 255, 255))
+            draw.text((lx, ly + 17), s_txt, font=self.font_small, fill=(210, 235, 255))
 
         # Đèn nhấp nháy LIVE
         self.animation_step += 1
@@ -189,15 +194,15 @@ class DevHUDVisualizer:
         draw.ellipse([(16, 20), (28, 32)], fill=live_color)
 
         draw.text((36, 17), "ROBOT TRỢ LÝ CÔNG VỤ", font=self.font_header, fill=(240, 245, 255))
-        
-        fps_val = telemetry.get("fps", 0.0)
-        yolo_ms = telemetry.get("yolo_latency_ms", 0.0)
-        res_str = "Mô phỏng (No Cam)" if is_synthetic else f"{orig_w}x{orig_h}"
+
+        fps_val = float(telemetry.get("fps") or 0.0)
+        yolo_ms = float(telemetry.get("yolo_latency_ms") or 0.0)
+        res_str = "Không có Camera" if is_synthetic else f"{orig_w}x{orig_h}"
         cam_info = f"FPS: {fps_val:.1f}  |  YOLOv8: {yolo_ms:.1f}ms  |  {res_str}"
-        draw.text((310, 20), cam_info, font=self.font_body, fill=(180, 220, 255))
+        draw.text((305, 20), cam_info, font=self.font_body, fill=(180, 220, 255))
 
         # Huy hiệu Trạng thái (Status Badge)
-        status_key = telemetry.get("status", "STANDBY").upper()
+        status_key = str(telemetry.get("status") or "STANDBY").upper()
         status_map = {
             "STANDBY": ("SẴN SÀNG PHỤC VỤ", (30, 180, 90)),
             "LISTENING": ("ĐANG LẮNG NGHE MIC...", (0, 180, 240)),
@@ -208,7 +213,7 @@ class DevHUDVisualizer:
             "PROACTIVE_GREETING": ("CHỦ ĐỘNG CHÀO ĐÓN...", (255, 140, 20)),
         }
         status_text, status_col = status_map.get(status_key, (status_key, (200, 200, 200)))
-        
+
         badge_w = 220
         badge_x1 = self.width - badge_w - 14
         badge_y1 = 12
@@ -218,58 +223,75 @@ class DevHUDVisualizer:
         # -------------------------------------------------------------
         # 3. BẢNG THỐNG KÊ ĐỘ TRỄ NỔI (RIGHT TELEMETRY PANEL)
         # -------------------------------------------------------------
-        card_w = 310
-        card_h = 270
+        card_w = 325
+        card_h = 296
         card_x1 = self.width - card_w - 16
         card_y1 = header_h + 16
         card_x2 = card_x1 + card_w
         card_y2 = card_y1 + card_h
 
-        # Nền mờ kính tối (Glassmorphism)
-        draw.rounded_rectangle([(card_x1, card_y1), (card_x2, card_y2)], radius=8, fill=(15, 20, 30, 200), outline=(0, 180, 220), width=1)
-        
+        # Nền mờ kính tối
+        draw.rounded_rectangle([(card_x1, card_y1), (card_x2, card_y2)], radius=8, fill=(15, 20, 30), outline=(0, 180, 220), width=1)
+
         # Tiêu đề bảng
         draw.text((card_x1 + 16, card_y1 + 12), "📊 THỐNG KÊ HIỆU NĂNG (TELEMETRY)", font=self.font_bold, fill=(0, 230, 255))
         draw.line([(card_x1 + 14, card_y1 + 38), (card_x2 - 14, card_y1 + 38)], fill=(40, 70, 95), width=1)
 
-        # Các dòng số liệu
-        stt_s = telemetry.get("stt_sec", 0.0)
-        guard_ms = telemetry.get("guardrail_ms", 0.091)
-        rag_s = telemetry.get("rag_sec", 0.0)
-        tts_s = telemetry.get("tts_sec", 0.0)
-        ttfa_s = telemetry.get("ttfa_sec", 0.0)
-        src_t = telemetry.get("source_type", "Chưa có")
+        # Các dòng số liệu (luôn hiển thị "—" khi chưa có số đo thực tế, không dùng số giả)
+        stt_s = float(telemetry.get("stt_sec") or 0.0)
+        guard_ms = float(telemetry.get("guardrail_ms") or 0.0)
+        rag_s = float(telemetry.get("rag_sec") or 0.0)
+        tts_s = float(telemetry.get("tts_sec") or 0.0)
+        ttfa_s = float(telemetry.get("ttfa_sec") or 0.0)
+        src_t = str(telemetry.get("source_type") or "Chưa có")
         tracks_cnt = len(tracked_persons)
-        turn_cnt = telemetry.get("dialogue_turn", 1)
-        pinned_proc = telemetry.get("pinned_procedure", "Chưa có")
-        proc_disp = pinned_proc if len(pinned_proc) <= 12 else (pinned_proc[:10] + "..")
+        turn_cnt = int(telemetry.get("dialogue_turn") or 1)
+        pinned_proc = str(telemetry.get("pinned_procedure") or "Chưa có")
+        proc_disp = pinned_proc if len(pinned_proc) <= 13 else (pinned_proc[:11] + "..")
+
+        ros_conn = bool(telemetry.get("ros_connected", False))
+        nav_state = str(telemetry.get("nav_state") or "idle")
+        bat_pct = telemetry.get("battery_pct")
+        if ros_conn:
+            bat_str = f"{int(bat_pct)}%" if bat_pct is not None else "—"
+            ros_disp = f"ONLINE ({nav_state}) | {bat_str}"
+        else:
+            ros_disp = "OFFLINE"
 
         metrics = [
-            ("• Nhận diện STT Whisper:", f"{stt_s:.2f} s" if stt_s > 0 else "0.32 s (CUDA)"),
-            ("• Hàng rào Guardrail:", f"{guard_ms:.3f} ms" if guard_ms > 0 else "0.091 ms"),
-            ("• Suy luận Não bộ RAG:", f"{rag_s:.2f} s" if rag_s > 0 else "1.65 s"),
-            ("• Tổng hợp giọng TTS:", f"{tts_s:.2f} s" if tts_s > 0 else "1.24 s"),
-            ("• Tổng thời gian TTFA:", f"{ttfa_s:.2f} s" if ttfa_s > 0 else "1.98 s"),
+            ("• Nhận diện STT Whisper:", f"{stt_s:.2f} s" if stt_s > 0 else "—"),
+            ("• Hàng rào Guardrail:", f"{guard_ms:.3f} ms" if guard_ms > 0 else "—"),
+            ("• Suy luận Não bộ RAG:", f"{rag_s:.2f} s" if rag_s > 0 else "—"),
+            ("• Tổng hợp giọng TTS:", f"{tts_s:.2f} s" if tts_s > 0 else "—"),
+            ("• Tổng thời gian TTFA:", f"{ttfa_s:.2f} s" if ttfa_s > 0 else "—"),
             ("• Phiên đối thoại:", f"Lượt #{turn_cnt} | {proc_disp}"),
             ("• Nguồn dữ liệu trả lời:", src_t.upper()),
             ("• Đối tượng theo dõi:", f"{tracks_cnt} công dân"),
+            ("• Robot ROS 2 / Pin:", ros_disp),
         ]
 
         curr_y = card_y1 + 46
         for label, val in metrics:
-            is_fast = False
-            if "ms" in val:
-                is_fast = True
-            elif val.endswith(" s") or " s (" in val:
+            if val == "—":
+                val_col = (150, 165, 185)
+            elif val.endswith(" ms"):
                 try:
-                    num_part = val.split()[0]
-                    is_fast = float(num_part) < 2.0
-                except (ValueError, IndexError):
-                    is_fast = False
-            val_col = (0, 255, 140) if is_fast else (255, 215, 100)
+                    val_col = (0, 255, 140) if float(val.split()[0]) < 50.0 else (255, 215, 100)
+                except ValueError:
+                    val_col = (200, 215, 230)
+            elif val.endswith(" s"):
+                try:
+                    val_col = (0, 255, 140) if float(val.split()[0]) < 2.0 else (255, 215, 100)
+                except ValueError:
+                    val_col = (200, 215, 230)
+            elif label.startswith("• Robot ROS 2"):
+                val_col = (0, 230, 160) if ros_conn else (175, 185, 200)
+            else:
+                val_col = (195, 225, 255)
+
             if label.startswith("• Tổng thời gian"):
                 draw.text((card_x1 + 16, curr_y), label, font=self.font_bold, fill=(255, 230, 150))
-                draw.text((card_x1 + 195, curr_y), val, font=self.font_bold, fill=(0, 255, 200))
+                draw.text((card_x1 + 195, curr_y), val, font=self.font_bold, fill=(0, 255, 200) if val != "—" else (150, 165, 185))
             else:
                 draw.text((card_x1 + 16, curr_y), label, font=self.font_small, fill=(200, 215, 230))
                 draw.text((card_x1 + 195, curr_y), val, font=self.font_small, fill=val_col)
@@ -278,7 +300,7 @@ class DevHUDVisualizer:
         # -------------------------------------------------------------
         # 4. THANH PHỤ ĐỀ ĐỐI THOẠI THỜI GIAN THỰC (BOTTOM SUBTITLES)
         # -------------------------------------------------------------
-        sub_h = 105
+        sub_h = 120
         sub_x1 = 16
         sub_y1 = self.height - sub_h - 14
         sub_x2 = self.width - 16
@@ -287,31 +309,34 @@ class DevHUDVisualizer:
         draw.rounded_rectangle([(sub_x1, sub_y1), (sub_x2, sub_y2)], radius=8, fill=(14, 18, 25), outline=(50, 85, 120), width=1)
 
         # Lấy câu hỏi và câu trả lời gần nhất
-        last_q = telemetry.get("last_question", "").strip()
-        last_a = telemetry.get("last_answer", "").strip()
+        last_q = str(telemetry.get("last_question") or "").strip()
+        last_a = str(telemetry.get("last_answer") or "").strip()
 
         if not last_q:
-            last_q = "Chưa có lượt hỏi mới (Nhấn [Phím Space] hoặc gõ [T] để đặt câu hỏi)"
+            last_q = "Chưa có lượt hỏi mới (Nhấn [Space] để nói hoặc gõ câu hỏi vào Terminal)"
         if not last_a:
             last_a = "Robot đang sẵn sàng lắng nghe và giải đáp thủ tục hành chính công..."
 
-        # Cắt bớt nếu câu trả lời quá dài để hiển thị vừa vặn 2 dòng
         if len(last_q) > 85:
             last_q = last_q[:82] + "..."
-        if len(last_a) > 170:
-            last_a = last_a[:167] + "..."
 
-        draw.text((sub_x1 + 16, sub_y1 + 12), f"👤 CÔNG DÂN:  \"{last_q}\"", font=self.font_bold, fill=(255, 215, 100))
-        draw.text((sub_x1 + 16, sub_y1 + 40), f"🤖 TRỢ LÝ:   {last_a}", font=self.font_body, fill=(225, 240, 255))
+        wrapped_a = textwrap.wrap(last_a, width=84, max_lines=2, placeholder="...") or [""]
+        ans_line1 = wrapped_a[0]
+        ans_line2 = wrapped_a[1] if len(wrapped_a) > 1 else ""
+
+        draw.text((sub_x1 + 16, sub_y1 + 10), f"👤 CÔNG DÂN:  \"{last_q}\"", font=self.font_bold, fill=(255, 215, 100))
+        draw.text((sub_x1 + 16, sub_y1 + 36), f"🤖 TRỢ LÝ:   {ans_line1}", font=self.font_body, fill=(225, 240, 255))
+        if ans_line2:
+            draw.text((sub_x1 + 104, sub_y1 + 58), ans_line2, font=self.font_body, fill=(225, 240, 255))
 
         # Dòng hướng dẫn phím tắt ở đáy
-        hint_text = "Phím tắt điều khiển: [Space] Nói qua Mic  |  [1-4] Bắn 4 câu hỏi mẫu  |  [T] Gõ phím  |  [L] Chế độ Lễ tân  |  [Q] Thoát"
-        draw.text((sub_x1 + 16, sub_y1 + 78), hint_text, font=self.font_small, fill=(120, 160, 200))
+        hint_text = "Phím tắt: [Space] Bắt đầu/Dừng Mic  |  [1-6] Demo mẫu  |  [L] Bật Lễ tân  |  [P] Tạm dừng chào  |  [Q] Thoát"
+        draw.text((sub_x1 + 16, sub_y1 + 92), hint_text, font=self.font_small, fill=(120, 160, 200))
 
         # Nếu là synthetic frame, vẽ thêm nhãn thông báo thân thiện
         if is_synthetic:
             draw.text((self.width // 2 - 280, self.height // 2 - 12),
-                      "⚠️ [MÔ PHỎNG CAMERA]: Đang dùng khung hình giả lập (Camera đang mở trong Google Meet)",
+                      "⚠️ [MÔ PHỎNG CAMERA]: Không tìm thấy tín hiệu Camera (kiểm tra kết nối hoặc ứng dụng khác)",
                       font=self.font_body, fill=(255, 180, 0))
 
         # Chuyển ngược lại sang OpenCV BGR numpy array

@@ -58,6 +58,12 @@ class VideoCaptureThread:
 
         if not self.cap or not self.cap.isOpened():
             print(f"[⚠️ CAMERA WARNING] Không thể kết nối tới Camera index {self.source}.")
+            if self.cap:
+                try:
+                    self.cap.release()
+                except Exception:
+                    pass
+                self.cap = None
             self.is_connected = False
             return False
 
@@ -70,6 +76,11 @@ class VideoCaptureThread:
         ret, frame = self.cap.read()
         if not ret or frame is None:
             print(f"[⚠️ CAMERA WARNING] Camera mở thành công nhưng không đọc được tín hiệu hình ảnh.")
+            try:
+                self.cap.release()
+            except Exception:
+                pass
+            self.cap = None
             self.is_connected = False
             return False
 
@@ -88,19 +99,32 @@ class VideoCaptureThread:
         """Vòng lặp đọc frame liên tục chạy trên luồng nền với cơ chế tự phục hồi và chống ảnh đóng băng."""
         consecutive_failures = 0
         while self._is_running:
-            if not self.cap or not self.cap.isOpened():
+            with self._lock:
+                cap = self.cap
+
+            if not cap or not cap.isOpened():
                 time.sleep(0.5)
+                if not self._is_running:
+                    break
                 try:
                     if cv2 is not None:
-                        self.cap = cv2.VideoCapture(self.source)
-                        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
-                        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
-                        self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                        new_cap = cv2.VideoCapture(self.source)
+                        new_cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
+                        new_cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
+                        new_cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                        with self._lock:
+                            if self._is_running:
+                                self.cap = new_cap
+                                cap = new_cap
+                                consecutive_failures = 0
+                            else:
+                                new_cap.release()
+                                break
                 except Exception:
                     continue
 
             try:
-                ret, frame = self.cap.read()
+                ret, frame = cap.read()
             except Exception:
                 ret, frame = False, None
 
@@ -110,12 +134,14 @@ class VideoCaptureThread:
                     with self._lock:
                         self.current_frame = None  # Xóa ảnh đóng băng tránh nhận diện ảo
                         self.is_connected = False
+                        old_cap = self.cap
+                        self.cap = None
                     try:
-                        if self.cap:
-                            self.cap.release()
+                        if old_cap:
+                            old_cap.release()
                     except Exception:
                         pass
-                    self.cap = None
+                    consecutive_failures = 0
                     time.sleep(0.5)
                 else:
                     time.sleep(0.02)
@@ -145,13 +171,16 @@ class VideoCaptureThread:
         self._is_running = False
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=1.0)
-        if self.cap:
+        with self._lock:
+            cap = self.cap
+            self.cap = None
+            self.current_frame = None
+            self.is_connected = False
+        if cap:
             try:
-                self.cap.release()
+                cap.release()
             except Exception:
                 pass
-            self.cap = None
-        self.is_connected = False
         print("[📷 CAMERA] Đã đóng camera và giải phóng tài nguyên phần cứng.")
 
     def __enter__(self):

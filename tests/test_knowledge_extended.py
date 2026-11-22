@@ -103,25 +103,32 @@ class TestExtendedAdministrativeKnowledge(unittest.TestCase):
             )
 
     def test_3_anaphora_resolution_for_extended_procedures(self):
-        """Kiểm tra cơ chế làm giàu câu truy vấn khi người dân hỏi câu nối tiếp cho các thủ tục mới."""
+        """Kiểm tra AdministrativeRAG.query() thực sự làm giàu truy vấn vector từ SessionSlots cho thủ tục mới."""
         session = DialogueSession(track_id=42)
         session.slots.procedure_name = "cấp hộ chiếu"
 
-        # Lượt 2: Người dân hỏi cộc lốc về lệ phí
-        query = "hết bao nhiêu tiền?"
-        enriched = session.slots.procedure_name + " " + query
-        self.assertIn("cấp hộ chiếu", enriched)
-        self.assertIn("bao nhiêu tiền", enriched)
+        seen_queries = []
 
-        # Đổi sang thủ tục khác: "đăng ký khai sinh"
-        session.slots.update_from_query("thủ tục đăng ký khai sinh cho con")
-        self.assertIn("khai sinh", session.slots.procedure_name)
+        def fake_search(q, k=3):
+            seen_queries.append(q)
+            return []
 
-        # Lượt tiếp theo hỏi thời hạn
-        query2 = "mất bao lâu thì lấy được?"
-        enriched2 = session.slots.procedure_name + " " + query2
-        self.assertIn("khai sinh", enriched2)
-        self.assertIn("bao lâu", enriched2)
+        with patch("src.rag.retriever.get_embedding_model"), \
+             patch("src.rag.retriever.Chroma"), \
+             patch("src.rag.retriever.get_llm_model"):
+            rag = AdministrativeRAG(similarity_threshold=0.55)
+            rag.enable_web_search = False
+            rag.vector_store.similarity_search_with_relevance_scores = fake_search
+
+            rag.query("hết bao nhiêu tiền?", session=session)
+            self.assertEqual(seen_queries[-1], "cấp hộ chiếu hết bao nhiêu tiền?")
+
+            # Đổi sang thủ tục khác: "đăng ký khai sinh"
+            session.slots.update_from_query("thủ tục đăng ký khai sinh cho con")
+            self.assertIn("khai sinh", session.slots.procedure_name)
+
+            rag.query("mất bao lâu thì lấy được?", session=session)
+            self.assertEqual(seen_queries[-1], "đăng ký khai sinh mất bao lâu thì lấy được?")
 
     def test_4_polysemous_procedure_clarification(self):
         """Kiểm tra phát hiện câu hỏi đa nghĩa chung chung và gợi ý tối đa 3 lựa chọn."""
@@ -134,13 +141,13 @@ class TestExtendedAdministrativeKnowledge(unittest.TestCase):
         self.assertIn("Giấy phép lái xe", res.suggested_options)
 
     def test_5_vector_relevance_threshold_filtering(self):
-        """Kiểm tra cơ chế lọc điểm tương đồng Cosine (Similarity Threshold >= 0.55)."""
+        """Kiểm tra lọc ngưỡng Cosine >= 0.55 thực sự loại bỏ tài liệu thấp điểm khỏi nguồn trích dẫn và ngữ cảnh LLM."""
         mock_doc_high = (
-            Document(page_content="Lệ phí cấp đổi giấy phép lái xe là 135.000 đồng/lần.", metadata={"source": "gplx"}),
+            Document(page_content="Lệ phí cấp đổi giấy phép lái xe là 135.000 đồng/lần.", metadata={"source_file": "thu_tuc_cap_doi_gplx.txt"}),
             0.82
         )
         mock_doc_low = (
-            Document(page_content="Nội dung không liên quan...", metadata={"source": "rac"}),
+            Document(page_content="Nội dung nhiễu không liên quan tuyệt đối.", metadata={"source_file": "rac_khong_lien_quan.txt"}),
             0.35
         )
 
@@ -148,8 +155,6 @@ class TestExtendedAdministrativeKnowledge(unittest.TestCase):
              patch("src.rag.retriever.Chroma"), \
              patch("src.rag.retriever.get_llm_model"):
             rag = AdministrativeRAG(similarity_threshold=0.55)
-            
-            # Giả lập trả về cả doc cao điểm và doc thấp điểm
             rag.vector_store.similarity_search_with_relevance_scores = MagicMock(
                 return_value=[mock_doc_high, mock_doc_low]
             )
@@ -159,7 +164,11 @@ class TestExtendedAdministrativeKnowledge(unittest.TestCase):
             res = rag.query("Lệ phí đổi giấy phép lái xe bao nhiêu?")
             self.assertTrue(res["found_in_docs"])
             self.assertEqual(res["source_type"], "local")
-            self.assertIn("135.000", res["answer"])
+            self.assertEqual(res["sources"], ["thu_tuc_cap_doi_gplx.txt"])
+            self.assertNotIn("rac_khong_lien_quan.txt", res["sources"])
+            prompt_payload = rag.chain.invoke.call_args[0][0]
+            self.assertIn("135.000 đồng/lần", prompt_payload["context"])
+            self.assertNotIn("Nội dung nhiễu không liên quan", prompt_payload["context"])
 
     def test_6_vector_entropy_two_procedure_ambiguity(self):
         """Kiểm tra lớp 2 Vector Entropy khi top tài liệu thuộc 2 thủ tục khác nhau với điểm sít sao và < 0.55."""

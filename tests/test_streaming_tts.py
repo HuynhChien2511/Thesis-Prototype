@@ -8,6 +8,7 @@ Kiểm tra:
   5. Luồng Sentence-Boundary Streaming TTS (Pipelined Synthesis & First Audio Latency).
 """
 import sys
+import time
 import unittest
 import warnings
 from pathlib import Path
@@ -17,7 +18,7 @@ PROTOTYPE_DIR = Path(__file__).resolve().parent.parent
 if str(PROTOTYPE_DIR) not in sys.path:
     sys.path.append(str(PROTOTYPE_DIR))
 
-from src.audio.tts import split_sentences, TextToSpeech
+from src.audio.tts import split_sentences, iter_stream_sentences, TextToSpeech
 
 
 class TestStreamingTTS(unittest.TestCase):
@@ -49,8 +50,7 @@ class TestStreamingTTS(unittest.TestCase):
 
     def test_4_synthesize_error_fallback(self):
         """Kiểm tra synthesize xử lý ngoại lệ mượt mà, trả về audio_path=None thay vì làm sập luồng (Edge-only mode)."""
-        tts = TextToSpeech()
-        tts.engine_mode = "edge"
+        tts = TextToSpeech(engine_mode="edge")
         with patch("asyncio.run", side_effect=Exception("Network error")):
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
@@ -61,7 +61,7 @@ class TestStreamingTTS(unittest.TestCase):
 
     def test_5_speak_streaming_pipeline(self):
         """Kiểm tra cơ chế Sentence-Boundary Streaming TTS gối đầu."""
-        tts = TextToSpeech()
+        tts = TextToSpeech(engine_mode="hybrid")
         text = "Thủ tục này được tiếp nhận tại bộ phận Một cửa huyện. Công dân vui lòng mang theo giấy tờ tùy thân hợp lệ. Kết quả sẽ được trả sau khoảng ba ngày làm việc."
         
         callback_mock = MagicMock()
@@ -86,7 +86,7 @@ class TestStreamingTTS(unittest.TestCase):
 
     def test_6_speak_streaming_silent_mode(self):
         """Kiểm tra khi play_audio=False thì speak_streaming không phát âm thanh ra loa ngoài."""
-        tts = TextToSpeech()
+        tts = TextToSpeech(engine_mode="hybrid")
         text = "Câu thứ nhất để thử nghiệm phát âm. Câu thứ hai để thử nghiệm tiếp luồng không tiếng."
         dummy_file = PROTOTYPE_DIR / "tests" / "test_dummy_silent.mp3"
         dummy_file.write_bytes(b"dummy")
@@ -97,6 +97,82 @@ class TestStreamingTTS(unittest.TestCase):
                 res = tts.speak_streaming(text, play_audio=False)
                 mock_play.assert_not_called()
                 self.assertIsNotNone(res["ttfa_sec"])
+        finally:
+            if dummy_file.exists():
+                dummy_file.unlink()
+
+    def test_7_iter_stream_sentences_protects_vietnamese_dots_across_tokens(self):
+        """Kiểm tra bóc tách ranh giới câu trực tiếp trên token LLM cắt ngang số tiền/thập phân/TP.HCM."""
+        tokens = [
+            "Lệ phí tại ",
+            "TP.",
+            " HCM là 50.",
+            "000 đồng (v.",
+            "v.). ",
+            "Thời gian xử lý là 1.",
+            "5 ngày làm việc qua dichvucong.",
+            "gov.vn! ",
+            "Xin cảm ơn...",
+            " Quý khách cần thêm gì không?",
+        ]
+        sentences = list(iter_stream_sentences(iter(tokens), min_chars=25))
+        self.assertEqual(len(sentences), 3)
+        self.assertEqual(sentences[0], "Lệ phí tại TP. HCM là 50.000 đồng (v.v.).")
+        self.assertNotIn("\\", sentences[0])
+        self.assertEqual(sentences[1], "Thời gian xử lý là 1.5 ngày làm việc qua dichvucong.gov.vn!")
+        self.assertEqual(sentences[2], "Xin cảm ơn... Quý khách cần thêm gì không?")
+
+    def test_8_speak_from_token_stream_overlap_and_fifo_playback(self):
+        """Kiểm tra Token-to-Speech phát câu đầu TRƯỚC khi LLM sinh xong câu cuối và giữ FIFO."""
+        tts = TextToSpeech(engine_mode="hybrid")
+        dummy_file = PROTOTYPE_DIR / "tests" / "test_dummy_tok_stream.mp3"
+        dummy_file.write_bytes(b"dummy")
+        stream_done = {"finished": False}
+        first_audio_before_end = {"value": False}
+
+        def slow_token_gen():
+            chunks = [
+                "Thủ tục cấp thẻ căn cước công dân thực hiện tại Một cửa. ",
+                "Quý khách vui lòng chuẩn bị bản chính giấy tờ tùy thân. ",
+                "Thời gian giải quyết tối đa là bảy ngày làm việc.",
+            ]
+            for idx, part in enumerate(chunks):
+                for tok in part.split(" "):
+                    yield tok + " "
+                if idx < len(chunks) - 1:
+                    time.sleep(0.08)
+            stream_done["finished"] = True
+
+        def on_ttfa(val):
+            first_audio_before_end["value"] = not stream_done["finished"]
+
+        synthesized_order = []
+
+        def fake_synth(text_clause, *args, **kwargs):
+            synthesized_order.append(text_clause)
+            return {
+                "audio_path": dummy_file,
+                "cleaned_text": text_clause,
+                "latency_sec": 0.01,
+                "is_fallback": False,
+            }
+
+        try:
+            with patch.object(tts, "synthesize", side_effect=fake_synth), \
+                 patch.object(tts, "play") as mock_play:
+                res = tts.speak_from_token_stream(
+                    slow_token_gen(),
+                    on_first_audio_callback=on_ttfa,
+                    block=True,
+                    play_audio=True,
+                )
+            self.assertTrue(stream_done["finished"])
+            self.assertTrue(first_audio_before_end["value"], "TTFA phải kích hoạt trước khi token cuối cùng sinh xong!")
+            self.assertEqual(res["sentences_count"], 3)
+            self.assertEqual(mock_play.call_count, 3)
+            self.assertFalse(res["is_fallback"])
+            self.assertIn("Một cửa.", synthesized_order[0])
+            self.assertIn("bảy ngày làm việc.", res["text"])
         finally:
             if dummy_file.exists():
                 dummy_file.unlink()

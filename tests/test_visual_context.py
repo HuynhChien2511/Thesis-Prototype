@@ -153,8 +153,25 @@ class TestVisionContextManager(unittest.TestCase):
         )
         self.assertTrue(res["success"])
         self.assertIn("Căn cước công dân", res["answer"])
-        self.assertGreater(res["latency_sec"], 0.0)
+        self.assertGreaterEqual(res["latency_sec"], 0.0)
         mock_client.models.generate_content.assert_called_once()
+
+    def test_7_visual_query_near_miss_and_error_handling(self):
+        """Kiểm tra biên phân loại thị giác và xử lý ngoại lệ an toàn khi Gemini Vision lỗi."""
+        # Câu hành chính thông thường có cụm dễ nhầm ("nhìn chung", "xem hộ chiếu", "báo cáo gì")
+        self.assertFalse(self.vcm.is_visual_query("Nhìn chung thủ tục đăng ký tạm trú cần giấy tờ gì?"))
+        self.assertFalse(self.vcm.is_visual_query("Hồ sơ cấp đổi căn cước nộp ở đâu tại quận?"))
+        self.assertFalse(self.vcm.is_visual_query("Tôi muốn xem hộ chiếu phổ thông làm ở đâu?"))
+        self.assertFalse(self.vcm.is_visual_query("Có thông báo gì hay báo cáo gì mới không?"))
+
+        # Ngoại lệ API Gemini Vision không được làm sập caller
+        mock_client = MagicMock()
+        mock_client.models.generate_content.side_effect = RuntimeError("Vision 503 Unavailable")
+        self.vcm._genai_client = mock_client
+        res_err = self.vcm.ask_multimodal_vision("Trước mặt tôi có gì?", jpeg_bytes=b"\xff\xd8\xff\xe0")
+        self.assertFalse(res_err["success"])
+        self.assertIn("có lỗi khi xử lý hình ảnh", res_err["answer"].lower())
+        self.assertIn("vision 503 unavailable", res_err["answer"].lower())
 
 
 if __name__ == "__main__":

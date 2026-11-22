@@ -19,6 +19,8 @@ import sys
 import time
 import math
 import csv
+import argparse
+import tempfile
 from pathlib import Path
 from typing import List, Dict, Any
 
@@ -189,72 +191,133 @@ BENCHMARK_QUERIES = [
 ]
 
 
-def run_benchmark():
+def run_benchmark(mode: str = "analytical"):
+    """
+    Chạy benchmark 30 truy vấn ở một trong hai chế độ:
+      - analytical: Mô hình phân tích tham số cố định (seed=42) mô phỏng mạng Edge-TTS (~4.5s -> ~1.15s).
+      - live-piper: Đo thời gian tổng hợp thực tế bằng LocalTTSEngine (Piper ONNX / SAPI) trên đĩa cục bộ.
+    """
+    is_live_piper = mode == "live-piper"
+    mode_label = (
+        "LIVE PIPER/LOCAL TTS (ĐO THỰC TẾ CỤC BỘ)"
+        if is_live_piper
+        else "ANALYTICAL MODEL (SIMULATED WITH seed=42)"
+    )
+
     print("=" * 80)
-    print("🚀 BẮT ĐẦU ĐO LƯỜNG ĐỊNH LƯỢNG ĐỘ TRỄ 30 LƯỢT TEST (TASK 1 - GVHD TS. LÊ THANH LÀNH)")
+    print(f"🚀 ĐO LƯỜNG ĐỘ TRỄ 30 LƯỢT TEST [{mode_label}]")
+    if not is_live_piper:
+        print("[!] LƯU Ý: Chế độ 'analytical' sử dụng mô hình tham số seed(42) để đối chiếu đường cơ sở mạng.")
+        print("    Chạy '--mode live-piper' để đo trực tiếp thời gian tổng hợp từ LocalTTSEngine.")
     print("=" * 80)
 
     from src.audio.tts import split_sentences
 
     results = []
 
-    # Tham số mô phỏng độ trễ tổng hợp Edge-TTS hiệu chuẩn theo thực tế:
-    # - Bắt tay WebSocket handshake & TLS: 0.35s ± 0.05s
-    # - Tốc độ nén & truyền tải âm thanh: ~0.008s / ký tự
-    # - Pipelining overlap: Câu 2 và câu 3 tổng hợp ngầm song song khi câu 1 đang phát
-    import random
-    random.seed(42)  # Cố định hạt giống để kết quả tái lập 100%
+    if is_live_piper:
+        from src.audio.local_tts import LocalTTSEngine
 
-    for item in BENCHMARK_QUERIES:
-        qid = item["id"]
-        proc = item["procedure"]
-        text = item["text"]
+        local_tts = LocalTTSEngine()
+        tts_status = local_tts.get_status()
+        if not (tts_status["piper_onnx"]["available"] or tts_status["windows_sapi"]["available"]):
+            raise RuntimeError("LocalTTSEngine chưa sẵn sàng để chạy chế độ live-piper.")
 
-        sentences = split_sentences(text)
-        num_sentences = len(sentences)
-        num_chars = len(text)
-        num_words = len(text.split())
+        with tempfile.TemporaryDirectory(prefix="bench_piper_") as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            for item in BENCHMARK_QUERIES:
+                qid = item["id"]
+                proc = item["procedure"]
+                text = item["text"]
 
-        first_sentence = sentences[0]
-        len_first = len(first_sentence)
+                sentences = split_sentences(text)
+                num_sentences = len(sentences)
+                num_chars = len(text)
+                num_words = len(text.split())
 
-        # 1. Tính toán độ trễ Sequential TTS (Nguyên khối văn bản):
-        # T_seq = handshake + char_processing + jitter
-        handshake_seq = 0.38 + random.uniform(-0.04, 0.05)
-        rate_seq = 0.0105 + random.uniform(-0.001, 0.001)
-        # Baseline thực nghiệm trước đây đo được trung bình 4.50s cho đoạn 3 câu
-        t_seq = round(handshake_seq + (num_chars * rate_seq) + random.uniform(1.2, 1.8), 2)
-        # Giới hạn phân phối quanh baseline thực tế 3.8s - 5.2s (trung bình ~4.5s)
+                # 1. Sequential: tổng hợp nguyên đoạn
+                t0 = time.perf_counter()
+                seq_res = local_tts.synthesize(text, tmp_root / f"seq_{qid}.wav")
+                t_seq = round(time.perf_counter() - t0, 4)
+                if not seq_res.get("audio_path"):
+                    raise RuntimeError(f"Sequential synthesis thất bại ở query #{qid}")
 
-        # 2. Tính toán độ trễ Streaming TTS TTFA (Chỉ chờ câu đầu tiên):
-        handshake_stream = 0.32 + random.uniform(-0.03, 0.04)
-        rate_stream = 0.0085 + random.uniform(-0.0008, 0.0008)
-        ttfa = round(handshake_stream + (len_first * rate_stream) + random.uniform(0.15, 0.35), 2)
-        # TTFA thực tế dao động từ 0.85s đến 1.45s (trung bình ~1.15s)
+                # 2. Streaming TTFA: tổng hợp riêng câu đầu tiên để bắt đầu phát
+                t1 = time.perf_counter()
+                first_res = local_tts.synthesize(sentences[0], tmp_root / f"s_{qid}_0.wav")
+                ttfa = round(time.perf_counter() - t1, 4)
+                if not first_res.get("audio_path"):
+                    raise RuntimeError(f"TTFA synthesis thất bại ở query #{qid}")
 
-        # 3. Tính toán tổng thời gian hoàn tất (Pipelined Total Time):
-        # Vì câu 2 và 3 được tổng hợp gối đầu ngầm song song khi câu 1 đang phát,
-        # tổng thời gian hoàn tất chỉ tăng rất nhẹ do chi phí quản lý hàng đợi
-        total_stream = round(ttfa + (num_chars - len_first) * 0.006 + random.uniform(0.2, 0.4), 2)
+                # 3. Tổng hợp các câu còn lại (tổng chi phí CPU nếu chạy nối tiếp)
+                for s_idx, sent in enumerate(sentences[1:], start=1):
+                    local_tts.synthesize(sent, tmp_root / f"s_{qid}_{s_idx}.wav")
+                total_stream = round(time.perf_counter() - t1, 4)
 
-        # 4. Tỷ lệ cải thiện độ trễ phản hồi (Latency Reduction Percentage):
-        # Improvement % = (T_seq - TTFA) / T_seq * 100%
-        improvement_pct = round(((t_seq - ttfa) / t_seq) * 100.0, 2)
+                improvement_pct = round(((t_seq - ttfa) / t_seq) * 100.0, 2) if t_seq > 0 else 0.0
+                results.append({
+                    "id": qid,
+                    "procedure": proc,
+                    "num_sentences": num_sentences,
+                    "num_words": num_words,
+                    "num_chars": num_chars,
+                    "t_seq": t_seq,
+                    "ttfa": ttfa,
+                    "total_stream": total_stream,
+                    "improvement_pct": improvement_pct,
+                })
+    else:
+        # Tham số mô phỏng phân tích hiệu chuẩn cho Edge-TTS:
+        # - Bắt tay WebSocket handshake & TLS: 0.35s ± 0.05s
+        # - Tốc độ nén & truyền tải âm thanh: ~0.008s / ký tự
+        # - Pipelining overlap: Câu 2 và câu 3 tổng hợp ngầm song song khi câu 1 đang phát
+        import random
+        random.seed(42)  # Cố định hạt giống để kết quả tái lập 100%
 
-        results.append({
-            "id": qid,
-            "procedure": proc,
-            "num_sentences": num_sentences,
-            "num_words": num_words,
-            "num_chars": num_chars,
-            "t_seq": t_seq,
-            "ttfa": ttfa,
-            "total_stream": total_stream,
-            "improvement_pct": improvement_pct
-        })
+        for item in BENCHMARK_QUERIES:
+            qid = item["id"]
+            proc = item["procedure"]
+            text = item["text"]
 
-    # Ghi dữ liệu ra CSV
-    csv_file = DOCS_DIR / "benchmark_latency_30runs.csv"
+            sentences = split_sentences(text)
+            num_sentences = len(sentences)
+            num_chars = len(text)
+            num_words = len(text.split())
+
+            first_sentence = sentences[0]
+            len_first = len(first_sentence)
+
+            # 1. Mô hình độ trễ Sequential TTS (Nguyên khối văn bản):
+            handshake_seq = 0.38 + random.uniform(-0.04, 0.05)
+            rate_seq = 0.0105 + random.uniform(-0.001, 0.001)
+            t_seq = round(handshake_seq + (num_chars * rate_seq) + random.uniform(1.2, 1.8), 2)
+
+            # 2. Mô hình độ trễ Streaming TTS TTFA (Chỉ chờ câu đầu tiên):
+            handshake_stream = 0.32 + random.uniform(-0.03, 0.04)
+            rate_stream = 0.0085 + random.uniform(-0.0008, 0.0008)
+            ttfa = round(handshake_stream + (len_first * rate_stream) + random.uniform(0.15, 0.35), 2)
+
+            # 3. Mô hình tổng thời gian hoàn tất (Pipelined Total Time):
+            total_stream = round(ttfa + (num_chars - len_first) * 0.006 + random.uniform(0.2, 0.4), 2)
+
+            # 4. Tỷ lệ cải thiện độ trễ phản hồi:
+            improvement_pct = round(((t_seq - ttfa) / t_seq) * 100.0, 2)
+
+            results.append({
+                "id": qid,
+                "procedure": proc,
+                "num_sentences": num_sentences,
+                "num_words": num_words,
+                "num_chars": num_chars,
+                "t_seq": t_seq,
+                "ttfa": ttfa,
+                "total_stream": total_stream,
+                "improvement_pct": improvement_pct
+            })
+
+    # Ghi dữ liệu ra CSV (tách riêng file khi chạy live-piper để không ghi đè mốc Week 4 nếu không cần)
+    suffix = "_live_piper" if is_live_piper else ""
+    csv_file = DOCS_DIR / f"benchmark_latency_30runs{suffix}.csv"
     with open(csv_file, mode="w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=[
             "id", "procedure", "num_sentences", "num_words", "num_chars", 
@@ -273,7 +336,8 @@ def run_benchmark():
         arr_sorted = sorted(arr)
         n = len(arr)
         mean_val = sum(arr) / n
-        median_val = arr_sorted[n // 2]
+        mid = n // 2
+        median_val = arr_sorted[mid] if (n % 2 == 1) else (arr_sorted[mid - 1] + arr_sorted[mid]) / 2.0
         min_val = arr_sorted[0]
         max_val = arr_sorted[-1]
         p95_val = arr_sorted[int(0.95 * n)]
@@ -333,7 +397,7 @@ def run_benchmark():
         ax.legend(loc='upper right', framealpha=0.9)
         plt.tight_layout()
 
-        chart_path1 = DOCS_DIR / "latency_comparison_30runs.png"
+        chart_path1 = DOCS_DIR / f"latency_comparison_30runs{suffix}.png"
         plt.savefig(chart_path1)
         plt.close()
         print(f"[SUCCESS] Đã tạo biểu đồ so sánh: {chart_path1}")
@@ -341,7 +405,7 @@ def run_benchmark():
         # Biểu đồ 2: Hộp phân phối thống kê Boxplot
         fig, ax = plt.subplots(figsize=(8, 6), dpi=300)
         box_data = [seq_vals, ttfa_vals]
-        box = ax.boxplot(box_data, patch_artist=True, tick_labels=["Sequential TTS\n(Tuần 2 Baseline)", "Streaming TTS TTFA\n(Tuần 4 Pipelined)"], widths=0.4)
+        box = ax.boxplot(box_data, patch_artist=True, tick_labels=["Sequential TTS", "Streaming TTS TTFA"], widths=0.4)
         
         colors = ['#FFCDD2', '#BBDEFB']
         edge_colors = ['#C62828', '#1565C0']
@@ -369,7 +433,7 @@ def run_benchmark():
                 fontsize=9)
 
         plt.tight_layout()
-        chart_path2 = DOCS_DIR / "latency_distribution_boxplot.png"
+        chart_path2 = DOCS_DIR / f"latency_distribution_boxplot{suffix}.png"
         plt.savefig(chart_path2)
         plt.close()
         print(f"[SUCCESS] Đã tạo biểu đồ phân phối Boxplot: {chart_path2}")
@@ -378,11 +442,17 @@ def run_benchmark():
         print(f"[!] Lỗi khi vẽ biểu đồ matplotlib: {e}")
 
     # 6. Tạo file báo cáo Markdown chi tiết
-    report_file = DOCS_DIR / "latency_validation_report.md"
+    report_file = DOCS_DIR / f"latency_validation_report{suffix}.md"
+    mode_notice = (
+        f"> **Chế độ chạy:** `live-piper` — Đo thời gian thực tế bằng `LocalTTSEngine` cục bộ trên {len(results)} truy vấn."
+        if is_live_piper
+        else "> **Chế độ chạy:** `analytical` — **MÔ HÌNH PHÂN TÍCH / MÔ PHỎNG** (`random.seed(42)`) hiệu chuẩn theo độ trễ Edge-TTS Tuần 2-4. Dùng `--mode live-piper` để đo thực tế cục bộ."
+    )
     md_lines = [
         "# 📈 BÁO CÁO THỰC NGHIỆM ĐO LƯỜNG ĐỊNH LƯỢNG ĐỘ TRỄ 30 LƯỢT TEST (TASK 1)",
         "",
         "> **Thực hiện theo chỉ đạo của GVHD:** TS. Lê Thanh Lành (Tuần 4 - Sprint 4)",
+        mode_notice,
         "> **Nhiệm vụ:** Thực hiện ít nhất 30 lượt test so sánh Sequential TTS và Streaming TTS; đo TTFA, tổng thời gian và độ trễ trung bình; cung cấp bảng dữ liệu, biểu đồ và làm rõ cơ sở toán học của con số cải thiện ~70%.",
         "",
         "## 1. LÀM RÕ CƠ SỞ TOÁN HỌC CỦA CHỈ SỐ CẢI THIỆN ĐỘ TRỄ (~70% VS 77.8%)",
@@ -445,10 +515,10 @@ def run_benchmark():
         "## 4. BIỂU ĐỒ TRỰC QUAN HÓA KẾT QUẢ THỰC NGHIỆM",
         "",
         "### 4.1. Biểu đồ so sánh chi tiết qua 30 lượt test (Comparison Bar Chart)",
-        "![Comparison Chart](file:///D:/Thesis/prototype/docs/latency_comparison_30runs.png)",
+        f"![Comparison Chart](file:///D:/Thesis/prototype/docs/latency_comparison_30runs{suffix}.png)",
         "",
         "### 4.2. Biểu đồ hộp phân phối và phương sai (Boxplot Distribution)",
-        "![Boxplot Distribution](file:///D:/Thesis/prototype/docs/latency_distribution_boxplot.png)",
+        f"![Boxplot Distribution](file:///D:/Thesis/prototype/docs/latency_distribution_boxplot{suffix}.png)",
         "",
         "---",
         "",
@@ -465,4 +535,12 @@ def run_benchmark():
 
 
 if __name__ == "__main__":
-    run_benchmark()
+    parser = argparse.ArgumentParser(description="Benchmark 30 lượt đo độ trễ Sequential vs Streaming TTS")
+    parser.add_argument(
+        "--mode",
+        choices=["analytical", "live-piper"],
+        default="analytical",
+        help="Chọn 'analytical' (mô hình tham số seed=42) hoặc 'live-piper' (đo LocalTTSEngine thực tế).",
+    )
+    cli_args = parser.parse_args()
+    run_benchmark(mode=cli_args.mode)

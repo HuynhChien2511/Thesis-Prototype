@@ -73,7 +73,7 @@ class ObjectDetector:
             print(f"[👁️ YOLO] Đang nạp mô hình Object Detector từ '{model_file.name}' (Device={self.device})...")
             self.model = YOLO(str(model_file))
             self.is_ready = True
-            print(f"[✅ YOLO READY] Mô hình YOLOv8 đã sẵn sàng nhận diện trên [{self.device.upper()}].")
+            print(f"[✅ YOLO READY] Mô hình YOLOv8 đã sẵn sàng nhận diện trên [{str(self.device).upper()}].")
         except Exception as e:
             print(f"[❌ YOLO ERROR] Không thể tải mô hình YOLOv8: {e}")
             if self.device != "cpu":
@@ -121,6 +121,8 @@ class ObjectDetector:
         counts_by_class: Dict[str, int] = {}
 
         for r in results:
+            if getattr(r, "boxes", None) is None:
+                continue
             for box in r.boxes:
                 b = box.xyxy[0].cpu().numpy()  # [x1, y1, x2, y2]
                 conf = float(box.conf[0].cpu().item())
@@ -136,7 +138,7 @@ class ObjectDetector:
                 detected_items.append({
                     "label": label,
                     "confidence": round(conf, 2),
-                    "bbox": [round(coord, 1) for coord in b],
+                    "bbox": [round(float(coord), 1) for coord in b],
                     "area_ratio": round(area_ratio, 3)
                 })
 
@@ -144,7 +146,7 @@ class ObjectDetector:
 
         # Cập nhật bộ theo dõi định danh đa đối tượng (MOT Tracker) cho class 'person'
         person_detections = [item for item in detected_items if item["label"] == "person"]
-        tracked_persons = self.tracker.update(person_detections, frame_area)
+        tracked_persons = self.tracker.update(person_detections, frame_area, frame_width=frame_w)
         
         person_count = len(tracked_persons)
         max_person_ratio = max([t.area_ratio for t in tracked_persons]) if tracked_persons else 0.0

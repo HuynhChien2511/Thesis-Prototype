@@ -139,9 +139,9 @@ class AmbiguityDetector:
                     suggested_options=options
                 )
 
-        # 4. Kiểm tra các câu hỏi siêu ngắn (< 4 từ) chứa từ khóa chỉ định mơ hồ
+        # 4. Kiểm tra các câu hỏi ngắn (<= 6 từ) chứa từ khóa chỉ định mơ hồ
         words = q_lower.split()
-        if len(words) <= 4:
+        if len(words) <= 6:
             has_demonstrative = any(w in q_lower for w in ["cái này", "cái đó", "thủ tục này", "làm này"])
             has_action = any(w in q_lower for w in ["bao nhiêu", "làm sao", "ở đâu", "thế nào", "cần gì"])
             if has_demonstrative and has_action:
@@ -183,8 +183,9 @@ class AmbiguityDetector:
                 sources.append(src)
             scores.append(score)
 
-        # Nếu top 2-3 tài liệu thuộc >= 2 tệp luật khác nhau và điểm tương đồng max < 0.55
-        if len(sources) >= 2 and scores[0] < 0.55:
+        # Nếu top 2-3 tài liệu thuộc >= 2 tệp luật khác nhau và điểm nằm trong vùng lưỡng lự [0.35, 0.55)
+        # (dưới 0.35 là câu hỏi OOD như thời tiết/visa -> nhường cho Web Search Fallback)
+        if len(sources) >= 2 and 0.35 <= scores[0] < 0.55:
             score_diff = abs(scores[0] - scores[1])
             # Điểm số xấp xỉ nhau (chênh lệch < 0.08) -> Bằng chứng toán học câu hỏi bị phân tán ngữ nghĩa
             if score_diff < 0.08:

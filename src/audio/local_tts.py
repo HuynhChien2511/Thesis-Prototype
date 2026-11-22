@@ -31,6 +31,35 @@ if str(PROTOTYPE_DIR) not in sys.path:
 from src.config import DATA_DIR
 from src.audio.text_normalizer import normalize_for_tts
 
+
+def cleanup_tts_cache(max_files: int = 15, min_age_sec: float = 30.0) -> None:
+    """Dọn dẹp các tệp cache âm thanh tạm thời cũ (tránh xóa tệp đang xếp hàng phát)."""
+    try:
+        now = time.time()
+        candidates = []
+        for pattern in ("tts_*.mp3", "tts_*.wav", "local_tts_*.wav"):
+            for p in DATA_DIR.glob(pattern):
+                if p.is_file():
+                    st = p.stat()
+                    if st.st_size <= 0 and (now - st.st_mtime) > 2.0:
+                        try:
+                            p.unlink()
+                        except Exception:
+                            pass
+                    elif st.st_size > 0:
+                        candidates.append((st.st_mtime, p))
+
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        for mtime, old_file in candidates[max_files:]:
+            if (now - mtime) < min_age_sec:
+                continue
+            try:
+                old_file.unlink()
+            except Exception:
+                pass
+    except Exception:
+        pass
+
 # Thư mục lưu trữ model Piper ONNX cục bộ
 PIPER_MODEL_DIR = DATA_DIR / "models" / "piper"
 DEFAULT_PIPER_ONNX = PIPER_MODEL_DIR / "vi_VN-vais1000-medium.onnx"
@@ -48,8 +77,13 @@ def generate_offline_chime(output_path: Optional[Path] = None) -> Path:
         fallback_dir.mkdir(parents=True, exist_ok=True)
         output_path = fallback_dir / "offline_fallback_chime.wav"
 
-    if output_path.exists() and output_path.stat().st_size > 100:
-        return output_path
+    if output_path.exists() and output_path.stat().st_size > 500:
+        try:
+            with open(output_path, "rb") as rf:
+                if rf.read(4) == b"RIFF":
+                    return output_path
+        except Exception:
+            pass
 
     import wave
     import struct
@@ -148,20 +182,32 @@ class LocalTTSEngine:
 
     def synthesize_piper(self, text: str, output_path: Path) -> bool:
         """Tổng hợp âm thanh bằng Piper ONNX tiếng Việt sang file WAV."""
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        # Phương thức 1: Sử dụng thư viện Python `piper`
         try:
-            output_path.parent.mkdir(parents=True, exist_ok=True)
-            # Thử phương thức 1: Sử dụng thư viện Python `piper` nếu có (Siêu tốc < 0.1s)
             voice = self._get_piper_voice()
             if voice:
                 import wave
                 with wave.open(str(output_path), "wb") as wav_file:
-                    voice.synthesize_wav(text, wav_file)
+                    if hasattr(voice, "synthesize_wav"):
+                        voice.synthesize_wav(text, wav_file)
+                    else:
+                        voice.synthesize(text, wav_file)
                 if output_path.exists() and output_path.stat().st_size > 500:
                     return True
+        except Exception as e:
+            print(f"[!] Lỗi tổng hợp Piper Python API: {e}")
+            if output_path.exists():
+                try:
+                    output_path.unlink()
+                except Exception:
+                    pass
 
-            # Thử phương thức 2: Sử dụng lệnh CLI `piper`
-            piper_cmd = shutil.which("piper")
-            if piper_cmd:
+        # Phương thức 2: Fallback sang CLI `piper`
+        piper_cmd = shutil.which("piper")
+        if piper_cmd:
+            proc = None
+            try:
                 cmd = [
                     piper_cmd,
                     "--model", str(self.model_path),
@@ -174,13 +220,24 @@ class LocalTTSEngine:
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     text=True,
-                    encoding="utf-8"
+                    encoding="utf-8",
+                    errors="replace"
                 )
-                _, stderr = proc.communicate(input=text, timeout=8.0)
+                proc.communicate(input=text, timeout=8.0)
                 if proc.returncode == 0 and output_path.exists() and output_path.stat().st_size > 500:
                     return True
-        except Exception as e:
-            print(f"[!] Lỗi tổng hợp Piper ONNX: {e}")
+            except subprocess.TimeoutExpired:
+                print("[!] Quá thời gian chờ CLI Piper (8.0s), đang hủy tiến trình con...")
+                if proc is not None:
+                    proc.kill()
+                    proc.wait()
+            except Exception as e:
+                print(f"[!] Lỗi tổng hợp Piper CLI: {e}")
+            if output_path.exists() and output_path.stat().st_size <= 500:
+                try:
+                    output_path.unlink()
+                except Exception:
+                    pass
         return False
 
     def synthesize_sapi(self, text: str, output_path: Path) -> bool:
@@ -189,17 +246,34 @@ class LocalTTSEngine:
             return False
         try:
             output_path.parent.mkdir(parents=True, exist_ok=True)
-            clean_text = text.replace('"', ' ').replace("'", " ").replace("\n", " ").strip()
+            clean_text = (
+                text.replace('"', " ")
+                .replace("'", " ")
+                .replace("\u2018", " ")
+                .replace("\u2019", " ")
+                .replace("\u201c", " ")
+                .replace("\u201d", " ")
+                .replace("\n", " ")
+                .strip()
+            )
+            safe_out = str(output_path).replace("'", "''")
             ps_script = (
                 f"$synth = New-Object -ComObject SAPI.SpVoice; "
                 f"$stream = New-Object -ComObject SAPI.SpFileStream; "
-                f"$stream.Open('{str(output_path)}', 3, $false); "
+                f"$stream.Open('{safe_out}', 3, $false); "
                 f"$synth.AudioOutputStream = $stream; "
                 f"$synth.Speak('{clean_text}'); "
                 f"$stream.Close();"
             )
             cmd = ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script]
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=6.0)
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=6.0,
+            )
             if proc.returncode == 0 and output_path.exists() and output_path.stat().st_size > 500:
                 return True
         except Exception as e:
@@ -238,6 +312,7 @@ class LocalTTSEngine:
         if self._check_piper_availability():
             success = self.synthesize_piper(cleaned_text, target_path)
             if success:
+                cleanup_tts_cache()
                 latency = round(time.time() - start_time, 2)
                 return {
                     "audio_path": target_path,
@@ -250,6 +325,7 @@ class LocalTTSEngine:
         if self.sapi_available:
             success = self.synthesize_sapi(cleaned_text, target_path)
             if success:
+                cleanup_tts_cache()
                 latency = round(time.time() - start_time, 2)
                 return {
                     "audio_path": target_path,
@@ -260,6 +336,7 @@ class LocalTTSEngine:
 
         # 3. Fallback sang âm báo Chime cục bộ chuẩn Python (không bao giờ lỗi)
         chime_path = generate_offline_chime(target_path)
+        cleanup_tts_cache()
         latency = round(time.time() - start_time, 2)
         return {
             "audio_path": chime_path,

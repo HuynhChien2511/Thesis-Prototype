@@ -34,13 +34,21 @@ class TestPipelineGuardrailIntegration(unittest.TestCase):
     """Bộ kiểm thử tích hợp Pipeline với Hàng rào An toàn Guardrail."""
 
     def setUp(self):
-        # Khởi tạo Pipeline ở chế độ kiểm thử, mock các luồng phần cứng
+        # Khởi tạo Pipeline ở chế độ cô lập khỏi phần cứng, LLM API & ChromaDB trên đĩa
         with patch("src.pipeline.AudioRecorder"), \
              patch("src.pipeline.SpeechToText"), \
              patch("src.pipeline.VideoCaptureThread"), \
              patch("src.pipeline.ObjectDetector"), \
-             patch("src.pipeline.TextToSpeech"):
-            self.pipeline = VoiceAgentPipeline(record_mode="ptt", tts_enabled=False, vision_enabled=False)
+             patch("src.pipeline.TextToSpeech"), \
+             patch("src.rag.retriever.get_embedding_model"), \
+             patch("src.rag.retriever.Chroma"), \
+             patch("src.rag.retriever.get_llm_model"):
+            self.pipeline = VoiceAgentPipeline(
+                record_mode="ptt",
+                tts_enabled=False,
+                vision_enabled=False,
+                ros_enabled=False,
+            )
 
     def tearDown(self):
         self.pipeline.cleanup()

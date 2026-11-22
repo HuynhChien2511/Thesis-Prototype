@@ -50,6 +50,9 @@ class AudioRecorder:
         if len(raw_audio) == 0:
             return raw_audio
 
+        if not np.all(np.isfinite(raw_audio)):
+            raw_audio = np.nan_to_num(raw_audio, nan=0.0, posinf=0.0, neginf=0.0)
+
         peak = float(np.max(np.abs(raw_audio)))
         
         # 1. Khuếch đại âm lượng nếu có tiếng nói (giới hạn trần x8 để tránh bùng nổ nhiễu)
@@ -110,8 +113,9 @@ class AudioRecorder:
         if not frames:
             return np.array([], dtype=np.float32)
 
-        raw_audio = np.concatenate(frames, axis=0).flatten()
-        return self.post_process_audio(raw_audio, save_last=True)
+        raw_conc = np.concatenate(frames, axis=0)
+        raw_audio = np.mean(raw_conc, axis=1) if raw_conc.ndim > 1 else raw_conc.flatten()
+        return self.post_process_audio(raw_audio.astype(np.float32), save_last=True)
 
     def record_vad(
         self,
@@ -126,13 +130,13 @@ class AudioRecorder:
         - Tự động ngắt sau silence_duration (mặc định 1.8 giây)
         - Ngắt sớm nếu sau initial_silence_timeout (5.0s) không phát hiện giọng nói
         """
-        print(f"\n[🎙️ VAD CHỜ NÓI] Đang lắng nghe... (Hãy nói vào micro)")
+        print(f"\n[🎚️ HIỆU CHUẨN TIẾNG ỒN] Đang đo nền 300ms (chờ giây lát)...")
 
         chunk_size = int(self.sample_rate * 0.1)  # 100ms mỗi chunk
         frames = []
         has_started_speaking = False
         silence_start_time = None
-        start_time = time.time()
+        start_time = time.monotonic()
 
         try:
             with sd.InputStream(samplerate=self.sample_rate, channels=self.channels, dtype="float32") as stream:
@@ -140,15 +144,19 @@ class AudioRecorder:
                 calib_energies = []
                 for _ in range(3):
                     calib_chunk, _ = stream.read(chunk_size)
+                    if not np.all(np.isfinite(calib_chunk)):
+                        calib_chunk = np.nan_to_num(calib_chunk, nan=0.0, posinf=0.0, neginf=0.0)
                     calib_energies.append(float(np.sqrt(np.mean(calib_chunk**2))))
                 ambient_rms = float(np.mean(calib_energies))
                 effective_threshold = max(energy_threshold, ambient_rms * 1.6)
-                print(f"[🎚️ HIỆU CHUẨN TIẾNG ỒN] Nhiễu môi trường: {ambient_rms:.4f} -> Ngưỡng kích hoạt: {effective_threshold:.4f}")
+                print(f"[🎙️ VAD SẴN SÀNG] Hãy nói vào micro (Nền={ambient_rms:.4f} -> Ngưỡng={effective_threshold:.4f})")
 
                 while True:
                     chunk, _ = stream.read(chunk_size)
+                    if not np.all(np.isfinite(chunk)):
+                        chunk = np.nan_to_num(chunk, nan=0.0, posinf=0.0, neginf=0.0)
                     energy = float(np.sqrt(np.mean(chunk**2)))  # RMS Energy
-                    current_time = time.time()
+                    current_time = time.monotonic()
 
                     if not has_started_speaking:
                         # Nếu quá 5s mà không ai nói, dừng lắng nghe tránh treo máy và tránh thu nhiễu
@@ -185,8 +193,71 @@ class AudioRecorder:
         if not frames:
             return np.array([], dtype=np.float32)
 
-        raw_audio = np.concatenate(frames, axis=0).flatten()
-        return self.post_process_audio(raw_audio, save_last=True)
+        raw_conc = np.concatenate(frames, axis=0)
+        raw_audio = np.mean(raw_conc, axis=1) if raw_conc.ndim > 1 else raw_conc.flatten()
+        return self.post_process_audio(raw_audio.astype(np.float32), save_last=True)
+
+    def record_until_event(
+        self,
+        stop_event: threading.Event,
+        silence_duration: float = 1.8,
+        max_duration: float = 25.0,
+        energy_threshold: float = 0.015,
+    ) -> np.ndarray:
+        """
+        Thu âm không đụng stdin (an toàn khi chạy song song _terminal_listener trong Dev Mode).
+        Dừng ngay khi `stop_event` được bật (bấm Space lần 2) HOẶC sau `silence_duration` giây im lặng khi đã bắt đầu nói.
+        """
+        chunk_duration = 0.1
+        chunk_samples = max(1, int(self.sample_rate * chunk_duration))
+        ambient_chunks = 3
+
+        frames: List[np.ndarray] = []
+        ambient_rms_vals: List[float] = []
+        speech_started = False
+        silence_timer = 0.0
+        effective_threshold = energy_threshold
+        start_time = time.monotonic()
+
+        try:
+            with sd.InputStream(
+                samplerate=self.sample_rate,
+                channels=self.channels,
+                dtype="float32",
+            ) as stream:
+                while not stop_event.is_set() and (time.monotonic() - start_time) < max_duration:
+                    data, _ = stream.read(chunk_samples)
+                    chunk_mono = np.mean(data, axis=1) if data.ndim > 1 else data.flatten()
+                    if not np.all(np.isfinite(chunk_mono)):
+                        chunk_mono = np.nan_to_num(chunk_mono, nan=0.0, posinf=0.0, neginf=0.0)
+                    rms = float(np.sqrt(np.mean(chunk_mono ** 2)))
+                    frames.append(data.copy())
+
+                    if len(ambient_rms_vals) < ambient_chunks:
+                        ambient_rms_vals.append(rms)
+                        if len(ambient_rms_vals) == ambient_chunks:
+                            avg_ambient = float(np.mean(ambient_rms_vals))
+                            effective_threshold = max(energy_threshold, avg_ambient * 1.6)
+                        continue
+
+                    if rms >= effective_threshold:
+                        speech_started = True
+                        silence_timer = 0.0
+                    elif speech_started:
+                        silence_timer += chunk_duration
+                        if silence_duration > 0 and silence_timer >= silence_duration:
+                            break
+        except Exception as e:
+            print(f"[❌ MICROPHONE ERROR] Không thể mở thiết bị thu âm: {e}")
+            return np.array([], dtype=np.float32)
+
+        print("[⏹️ KẾT THÚC THU ÂM] Đang xử lý âm thanh...")
+        if not frames or (not speech_started and not stop_event.is_set()):
+            return np.array([], dtype=np.float32)
+
+        raw_conc = np.concatenate(frames, axis=0)
+        raw_audio = np.mean(raw_conc, axis=1) if raw_conc.ndim > 1 else raw_conc.flatten()
+        return self.post_process_audio(raw_audio.astype(np.float32), save_last=True)
 
     def save_wav(self, audio_data: np.ndarray, file_path: Path):
         """Lưu mảng numpy float32 thành file WAV 16-bit PCM."""

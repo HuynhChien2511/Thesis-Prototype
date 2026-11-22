@@ -201,6 +201,22 @@ class TestGuardrailIntentFilter(unittest.TestCase):
                 f"Đầu vào '{query}' phải nhận diện đúng action='{expected_action}', nhận: '{res['action']}'"
             )
 
+    def test_8_near_miss_valid_queries_not_falsely_blocked(self):
+        """Kiểm tra các câu hỏi công dân hợp lệ có từ dễ trùng quy tắc chitchat/deflect không bị chặn nhầm."""
+        near_miss_queries = [
+            "Bạn ơi giúp mình hỏi thủ tục cấp thẻ căn cước với ạ?",
+            "Ai giải quyết hồ sơ khai sinh cho trẻ mới sinh?",
+            "Robot cho tôi hỏi điều kiện đăng ký kết hôn gồm những gì?",
+            "Theo quy định mới, tôi cần chuẩn bị giấy tờ gì để đổi bằng lái?",
+            "Làm căn cước ở UBND phường đc không ạ?",
+            "Người bị tai biến hoặc diễn biến bệnh nặng có ủy quyền nhận hộ không?",
+            "Lệ phí đóng 100000 đồng hay 200000 đồng vậy?",
+        ]
+        for query in near_miss_queries:
+            res = self.guardrail.evaluate(query)
+            self.assertFalse(res["handled"], f"Câu hợp lệ bị Guardrail chặn nhầm ({res['action']}): '{query}'")
+            self.assertEqual(res["action"], "pass")
+
 
 if __name__ == "__main__":
     unittest.main()

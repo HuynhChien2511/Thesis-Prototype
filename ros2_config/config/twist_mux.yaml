@@ -1,0 +1,17 @@
+twist_mux:
+  ros__parameters:
+    use_stamped: true
+    topics:
+      navigation:
+        topic: cmd_vel_nav_out
+        timeout: 0.5
+        priority: 10
+      bridge:
+        topic: cmd_vel_bridge
+        timeout: 0.5
+        priority: 100
+    locks:
+      estop:
+        topic: estop_lock
+        timeout: 0.0
+        priority: 50

@@ -112,24 +112,34 @@ class TestMultiTurnDialogue(unittest.TestCase):
         self.assertIn(2, self.mgr.sessions)
 
     def test_6_clarification_state_management(self):
-        """Kiểm tra quản lý trạng thái chờ làm rõ (AWAITING_CLARIFICATION)."""
+        """Kiểm tra cả hai giao diện trạng thái làm rõ: helper methods và pending_clarification dict dùng bởi pipeline."""
+        from src.rag.dialogue_manager import SessionState
         sess = self.mgr.get_session(track_id=1)
-        self.assertEqual(sess.state, "NORMAL")
+        self.assertEqual(sess.state, SessionState.NORMAL)
 
-        # Kích hoạt trạng thái hỏi lại
+        # 6A. Kiểm tra helper set/resolve_clarification
         sess.set_awaiting_clarification(
             raw_query="Làm cái này bao nhiêu tiền?",
             missing_slot="procedure_name"
         )
-        self.assertEqual(sess.state, "AWAITING_CLARIFICATION")
+        self.assertEqual(sess.state, SessionState.AWAITING_CLARIFICATION)
         self.assertEqual(sess.pending_raw_query, "Làm cái này bao nhiêu tiền?")
         self.assertEqual(sess.pending_missing_slot, "procedure_name")
 
-        # Khi người dân trả lời, giải phóng trạng thái chờ
         resolved_q = sess.resolve_clarification()
         self.assertEqual(resolved_q, "Làm cái này bao nhiêu tiền?")
-        self.assertEqual(sess.state, "NORMAL")
+        self.assertEqual(sess.state, SessionState.NORMAL)
         self.assertIsNone(sess.pending_raw_query)
+
+        # 6B. Kiểm tra pending_clarification dict được VoiceAgentPipeline sử dụng thực tế
+        sess.state = SessionState.AWAITING_CLARIFICATION
+        sess.pending_clarification = {
+            "original_query": "Thủ tục cần giấy tờ gì?",
+            "missing_slots": ["procedure_name"],
+            "candidates": ["Thẻ Căn cước", "Đăng ký Tạm trú"],
+        }
+        self.assertEqual(sess.pending_clarification["missing_slots"], ["procedure_name"])
+        self.assertEqual(len(sess.pending_clarification["candidates"]), 2)
 
     def test_7_slot_reset_on_procedure_change(self):
         """Kiểm tra khi chuyển sang thủ tục mới thì các slot phụ thuộc của thủ tục cũ được reset."""
@@ -142,6 +152,14 @@ class TestMultiTurnDialogue(unittest.TestCase):
         sess.slots.update_from_query("Tôi muốn đăng ký tạm trú")
         self.assertEqual(sess.slots.procedure_name, "đăng ký tạm trú")
         self.assertIsNone(sess.slots.target_citizen)
+
+    def test_8_same_canonical_procedure_preserves_target_citizen_and_casing(self):
+        """Kiểm tra cùng một thủ tục (VD 'Thẻ Căn cước' vs 'thẻ căn cước') không xóa nhầm target_citizen."""
+        sess = self.mgr.get_session(track_id=2)
+        sess.update_slots(procedure_name="Thẻ Căn cước", target_citizen="trẻ em dưới 14 tuổi")
+        sess.slots.update_from_query("Lệ phí làm thủ tục Thẻ Căn cước hết bao nhiêu tiền?")
+        self.assertEqual(sess.slots.procedure_name, "Thẻ Căn cước")
+        self.assertEqual(sess.slots.target_citizen, "trẻ em dưới 14 tuổi")
 
 
 if __name__ == "__main__":

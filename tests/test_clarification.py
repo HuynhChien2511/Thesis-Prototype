@@ -99,6 +99,14 @@ class TestAmbiguityClarification(unittest.TestCase):
         self.assertIn("Thẻ Căn cước", res.suggested_options)
         self.assertIn("Đăng ký Tạm trú", res.suggested_options)
 
+        # Nếu điểm quá thấp (< 0.35 -> câu hỏi OOD như thời tiết/visa), KHÔNG được ép hỏi làm rõ
+        res_ood = self.detector.vector_entropy_check(
+            "Thời tiết hôm nay thế nào?",
+            [(doc1, 0.25), (doc2, 0.24)],
+            self.session,
+        )
+        self.assertFalse(res_ood.is_ambiguous)
+
 
 if __name__ == "__main__":
     unittest.main()

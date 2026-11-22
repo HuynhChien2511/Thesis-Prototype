@@ -19,6 +19,9 @@ PROTOTYPE_DIR = Path(__file__).resolve().parent.parent
 if str(PROTOTYPE_DIR) not in sys.path:
     sys.path.append(str(PROTOTYPE_DIR))
 
+from langchain_core.documents import Document
+
+from src.rag.ingest import split_administrative_documents
 from src.rag.retriever import (
     AdministrativeRAG,
     is_admin_procedure_query,
@@ -26,24 +29,19 @@ from src.rag.retriever import (
 )
 
 
-def split_document_with_header(title: str, text: str) -> list:
-    """Mô phỏng cơ chế chia nhỏ văn bản luật kèm tiêu đề [THỦ TỤC: {title}]."""
-    import re
-    articles = re.split(r"(?=\nĐiều\s+\d+)", text.strip())
-    chunks = []
-    for art in articles:
-        art = art.strip()
-        if art:
-            chunks.append(f"[THỦ TỤC: {title}]\n{art}")
-    return chunks
-
-
 class TestRAGAdvanced(unittest.TestCase):
-    """Bộ kiểm thử nâng cao cho Não bộ RAG và Vector Store."""
+    """Bộ kiểm thử nâng cao cho Não bộ RAG và Vector Store (cô lập khỏi .env và vector_db/ trên đĩa)."""
+
+    @staticmethod
+    def _make_isolated_rag(**kwargs) -> AdministrativeRAG:
+        with patch("src.rag.retriever.get_embedding_model"), \
+             patch("src.rag.retriever.Chroma"), \
+             patch("src.rag.retriever.get_llm_model"):
+            return AdministrativeRAG(**kwargs)
 
     def test_1_similarity_threshold_rejection(self):
         """1. Kiểm tra tài liệu có điểm tương đồng < 0.55 bị từ chối (không nhận vơ)."""
-        rag = AdministrativeRAG(similarity_threshold=0.55)
+        rag = self._make_isolated_rag(similarity_threshold=0.55)
         mock_doc = MagicMock()
         mock_doc.page_content = "Nội dung không liên quan"
         mock_doc.metadata = {"source_file": "Luật Hôn nhân.txt"}
@@ -56,21 +54,27 @@ class TestRAGAdvanced(unittest.TestCase):
             self.assertIn("chưa có quy định cụ thể", res["answer"].lower())
 
     def test_2_similarity_threshold_acceptance(self):
-        """2. Kiểm tra tài liệu có điểm tương đồng >= 0.55 được chấp thuận và trích dẫn."""
-        rag = AdministrativeRAG(similarity_threshold=0.55)
+        """2. Kiểm tra giữ tài liệu >= 0.55 và loại bỏ triệt để tài liệu nhiễu < 0.55 khỏi nguồn lẫn context LLM."""
+        rag = self._make_isolated_rag(similarity_threshold=0.55)
         mock_doc = MagicMock()
         mock_doc.page_content = "Điều 10. Lệ phí cấp mới căn cước được miễn hoàn toàn."
         mock_doc.metadata = {"source_file": "Thông tư 73/2024/TT-BTC.txt"}
 
+        noise_doc = MagicMock()
+        noise_doc.page_content = "ĐOẠN NHIỄU ĐIỂM THẤP KHÔNG ĐƯỢC LỌT VÀO PROMPT."
+        noise_doc.metadata = {"source_file": "Tai_lieu_nhieu.txt"}
+
         rag.chain = MagicMock()
         rag.chain.invoke.return_value = "Cấp mới căn cước được miễn phí. Căn cứ: Thông tư 73/2024/TT-BTC"
 
-        # Điểm relevance score 0.85 >= 0.55 -> Được chấp thuận
-        with patch.object(rag.vector_store, "similarity_search_with_relevance_scores", return_value=[(mock_doc, 0.85)]):
+        with patch.object(rag.vector_store, "similarity_search_with_relevance_scores", return_value=[(mock_doc, 0.85), (noise_doc, 0.35)]):
             res = rag.query("Lệ phí làm căn cước?")
             self.assertTrue(res["found_in_docs"])
             self.assertEqual(res["source_type"], "local")
-            self.assertIn("Thông tư 73/2024/TT-BTC.txt", res["sources"])
+            self.assertEqual(res["sources"], ["Thông tư 73/2024/TT-BTC.txt"])
+            ctx_sent = rag.chain.invoke.call_args[0][0]["context"]
+            self.assertIn("Điều 10.", ctx_sent)
+            self.assertNotIn("ĐOẠN NHIỄU ĐIỂM THẤP", ctx_sent)
 
     def test_3_is_admin_procedure_query_detection(self):
         """3. Kiểm tra hàm phân loại câu hỏi thủ tục hành chính vs câu hỏi đời thường."""
@@ -81,16 +85,39 @@ class TestRAGAdvanced(unittest.TestCase):
         self.assertFalse(is_admin_procedure_query("Cách nấu bún bò Huế thơm ngon"))
 
     def test_4_hierarchical_header_prepension_in_chunking(self):
-        """4. Kiểm tra gắn tiêu đề thủ tục vào từng chunk Điều luật (Khắc phục Điểm nghẽn 3)."""
-        raw_law_text = (
-            "Điều 1. Phạm vi điều chỉnh.\nNghị định này quy định về cấp đổi GPLX.\n"
-            "Điều 2. Đối tượng áp dụng.\nÁp dụng cho mọi công dân có giấy phép lái xe."
+        """4. Kiểm tra split_administrative_documents gắn tiêu đề thủ tục vào từng chunk Điều luật (Điểm nghẽn 3)."""
+        raw_doc = Document(
+            page_content=(
+                "QUY ĐỊNH THỦ TỤC HÀNH CHÍNH: Cấp đổi Giấy phép lái xe\n"
+                "Điều 1. Phạm vi điều chỉnh.\nNghị định này quy định về cấp đổi giấy phép lái xe cơ giới.\n"
+                "Điều 2. Đối tượng áp dụng.\nÁp dụng cho mọi công dân có giấy phép lái xe còn hoặc hết hạn."
+            ),
+            metadata={"source_file": "thu_tuc_cap_doi_giay_phep_lai_xe.txt"},
         )
-        chunks = split_document_with_header("Cấp đổi Giấy phép lái xe", raw_law_text)
+        with patch("src.rag.ingest.CHUNK_SIZE", 160), patch("src.rag.ingest.CHUNK_OVERLAP", 0):
+            chunks = split_administrative_documents([raw_doc])
         self.assertEqual(len(chunks), 2)
-        # Mỗi chunk bắt buộc phải có tiền tố tiêu đề nhận diện
-        self.assertTrue(chunks[0].startswith("[THỦ TỤC: Cấp đổi Giấy phép lái xe]"))
-        self.assertTrue(chunks[1].startswith("[THỦ TỤC: Cấp đổi Giấy phép lái xe]"))
+        for chunk in chunks:
+            self.assertEqual(chunk.metadata.get("procedure_title"), "Cấp đổi Giấy phép lái xe")
+        self.assertIn("Cấp đổi Giấy phép lái xe", chunks[0].page_content)
+        self.assertTrue(chunks[1].page_content.startswith("[THỦ TỤC: Cấp đổi Giấy phép lái xe]\nĐiều 2."))
+
+        # Kiểm tra file thật có dòng 2 "(Ban hành kèm theo ...)" và đánh số "1. " / "2. " -> giữ căn cứ pháp lý trên mọi chunk
+        law_doc = Document(
+            page_content=(
+                "QUY ĐỊNH THỦ TỤC HÀNH CHÍNH: ĐĂNG KÝ TẠM TRÚ\n"
+                "(Ban hành kèm theo Luật Cư trú số 68/2020/QH14)\n"
+                "1. Người dân cần nộp bản sao giấy tờ chứng minh chỗ ở hợp pháp tại công an cấp xã.\n"
+                "2. Thời hạn giải quyết trong 03 ngày làm việc kể từ ngày nhận đủ hồ sơ hợp lệ."
+            ),
+            metadata={"source_file": "thu_tuc_dang_ky_tam_tru.txt"},
+        )
+        with patch("src.rag.ingest.CHUNK_SIZE", 170), patch("src.rag.ingest.CHUNK_OVERLAP", 0):
+            law_chunks = split_administrative_documents([law_doc])
+        self.assertGreaterEqual(len(law_chunks), 2)
+        for ch in law_chunks:
+            self.assertEqual(ch.metadata.get("legal_basis"), "(Ban hành kèm theo Luật Cư trú số 68/2020/QH14)")
+            self.assertIn("Luật Cư trú số 68/2020/QH14", ch.page_content)
 
     def test_5_accentless_vietnamese_query_handling(self):
         """5. Kiểm tra câu hỏi thủ tục tiếng Việt không dấu vẫn trích xuất chính xác tên thủ tục vào SessionSlots."""
@@ -102,7 +129,7 @@ class TestRAGAdvanced(unittest.TestCase):
 
     def test_6_query_with_special_characters_and_punctuation(self):
         """6. Kiểm tra xử lý an toàn câu hỏi chứa dấu nháy, ngoặc đơn, gạch chéo không bị lỗi SQL/Regex."""
-        rag = AdministrativeRAG()
+        rag = self._make_isolated_rag()
         complex_query = "Thủ tục cấp hộ chiếu (online) qua cổng 'dichvucong.gov.vn' & 'bocongan.gov.vn'?"
         # Mock vector search
         with patch.object(rag.vector_store, "similarity_search_with_relevance_scores", return_value=[]), \
@@ -120,7 +147,7 @@ class TestRAGAdvanced(unittest.TestCase):
 
     def test_8_web_search_fallback_trigger_on_empty_docs(self):
         """8. Kiểm tra khi CSDL nội bộ không có thì tự động kích hoạt Web Search Fallback."""
-        rag = AdministrativeRAG()
+        rag = self._make_isolated_rag()
         rag.enable_web_search = True
         mock_results = [{"url": "https://nchmf.gov.vn", "title": "Thời tiết", "content": "Thời tiết hôm nay 28 độ C"}]
         mock_web_chain = MagicMock()
@@ -133,6 +160,58 @@ class TestRAGAdvanced(unittest.TestCase):
             res = rag.query("Quy định thủ tục cấp hộ chiếu cho người định cư nước ngoài?")
             self.assertEqual(res["source_type"], "web")
             self.assertTrue(res["warning_issued"])
+
+    def test_9_query_stream_yields_tokens_and_finalizes_metadata(self):
+        """9. Kiểm tra query_stream dùng chain.stream trả về token tăng dần và tổng hợp metadata chuẩn."""
+        rag = self._make_isolated_rag(similarity_threshold=0.55)
+        mock_doc = MagicMock()
+        mock_doc.page_content = "Điều 5. Lệ phí cấp mới căn cước được miễn hoàn toàn."
+        mock_doc.metadata = {"source_file": "Thông tư 73/2024/TT-BTC.txt"}
+
+        rag.chain = MagicMock()
+        rag.chain.stream.return_value = iter([
+            "Cấp mới thẻ căn cước ",
+            "lần đầu được miễn lệ phí. ",
+            "Căn cứ Thông tư 73/2024/TT-BTC.",
+        ])
+
+        with patch.object(rag.vector_store, "similarity_search_with_relevance_scores", return_value=[(mock_doc, 0.88)]):
+            prep = rag.query_stream("Lệ phí cấp mới căn cước là bao nhiêu?")
+            self.assertTrue(prep["is_stream"])
+            tokens = list(prep["token_stream"]())
+            self.assertEqual(len(tokens), 3)
+            final_res = prep["finalize"]()
+            self.assertTrue(final_res["found_in_docs"])
+            self.assertEqual(final_res["source_type"], "local")
+            self.assertIn("Thông tư 73/2024/TT-BTC.txt", final_res["sources"])
+            self.assertIn("miễn lệ phí", final_res["answer"])
+
+    def test_10_chroma_uses_explicit_cosine_space(self):
+        """10. Kiểm tra cả ingest.build_vector_store() và AdministrativeRAG() đều cấu hình tường minh hnsw:space=cosine."""
+        from src.rag import ingest as ingest_mod
+
+        with patch("src.rag.retriever.get_embedding_model"), \
+             patch("src.rag.retriever.Chroma") as mock_ret_chroma, \
+             patch("src.rag.retriever.get_llm_model"):
+            AdministrativeRAG(similarity_threshold=0.70)
+            self.assertEqual(
+                mock_ret_chroma.call_args.kwargs.get("collection_metadata"),
+                {"hnsw:space": "cosine"},
+            )
+
+        sample_doc = Document(
+            page_content="QUY ĐỊNH THỦ TỤC HÀNH CHÍNH: TEST\nĐiều 1. Nội dung.",
+            metadata={"source_file": "thu_tuc_test.txt"},
+        )
+        with patch.object(ingest_mod, "load_all_documents", return_value=[sample_doc]), \
+             patch.object(ingest_mod, "get_embedding_model"), \
+             patch.object(ingest_mod.Chroma, "from_documents") as mock_from_docs, \
+             patch.object(ingest_mod, "VECTOR_DB_DIR", Path("nonexistent_test_vec_db_dir")):
+            ingest_mod.build_vector_store()
+            self.assertEqual(
+                mock_from_docs.call_args.kwargs.get("collection_metadata"),
+                {"hnsw:space": "cosine"},
+            )
 
 
 if __name__ == "__main__":

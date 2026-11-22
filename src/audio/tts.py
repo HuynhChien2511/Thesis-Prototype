@@ -5,12 +5,14 @@ Module Text-to-Speech (TTS) tổng hợp và phát giọng nói tiếng Việt (
 - Phát âm thanh trực tiếp qua loa laptop bằng Pygame Mixer
 """
 import os
+import re
 import sys
 import time
+import queue
 import asyncio
 import threading
 from pathlib import Path
-from typing import Union, Dict, Any, Optional, List
+from typing import Union, Dict, Any, Optional, List, Callable, Iterable, Iterator, Tuple
 
 # Tắt thông báo chào mừng của pygame
 os.environ['PYGAME_HIDE_SUPPORT_PROMPT'] = '1'
@@ -25,9 +27,16 @@ import edge_tts
 
 from src.config import TTS_VOICE, TTS_RATE, TTS_PITCH, TTS_ENGINE, DATA_DIR
 from src.audio.text_normalizer import normalize_for_tts
-from src.audio.local_tts import LocalTTSEngine, generate_offline_chime
+from src.audio.local_tts import LocalTTSEngine, generate_offline_chime, cleanup_tts_cache
 
 DEFAULT_TTS_AUDIO = DATA_DIR / "last_tts_response.mp3"
+_DOT_PLACEHOLDER = "@@DOT@@"
+_ELLIPSIS_PLACEHOLDER = "@@ELLIPSIS@@"
+_COMMON_ABBR_PATTERNS = [
+    "TP", "Tp", "TS", "Ts", "ThS", "BS", "PGS", "GS",
+    "Đ/c", "đ/c", "Số", "số", "v.v", "tr", "k/g", "K/g",
+]
+_STREAM_BOUNDARY_RE = re.compile(r"(?:[.!?]+\s+|\n+)")
 
 # Đảm bảo UTF-8 console trên Windows
 if sys.stdout.encoding != 'utf-8':
@@ -36,6 +45,31 @@ if sys.stdout.encoding != 'utf-8':
         sys.stderr.reconfigure(encoding='utf-8')
     except AttributeError:
         pass
+
+
+def _protect_non_boundary_dots(text: str, strip_text: bool = True) -> str:
+    """Thay thế các dấu chấm không phải ranh giới câu bằng sentinel để chia câu an toàn."""
+    protected = text.strip() if strip_text else text
+    # 1. Bảo vệ dấu chấm lửng (...)
+    protected = re.sub(r"\.{3,}", _ELLIPSIS_PLACEHOLDER, protected)
+    # 2. Bảo vệ số thập phân và phân cách hàng nghìn (50.000, 1.5, 2.500.000)
+    protected = re.sub(r"(\d+)\.(\d+)", r"\1" + _DOT_PLACEHOLDER + r"\2", protected)
+    protected = re.sub(r"(\d+)\.(\d+)", r"\1" + _DOT_PLACEHOLDER + r"\2", protected)
+    # 3. Bảo vệ viết tắt hành chính/học hàm phổ biến
+    for abbr in _COMMON_ABBR_PATTERNS:
+        protected = re.sub(
+            rf"\b{re.escape(abbr)}\.",
+            abbr.replace(".", _DOT_PLACEHOLDER) + _DOT_PLACEHOLDER,
+            protected,
+        )
+    # 4. Bảo vệ tên miền internet (.gov.vn, .vn, .com, ...)
+    protected = re.sub(r"\.(gov|vn|com|org|edu|net)\b", _DOT_PLACEHOLDER + r"\1", protected)
+    return protected
+
+
+def _restore_protected_dots(text: str) -> str:
+    """Khôi phục các sentinel placeholder về lại dấu chấm gốc."""
+    return text.replace(_DOT_PLACEHOLDER, ".").replace(_ELLIPSIS_PLACEHOLDER, "...")
 
 
 def split_sentences(text: str, min_chars: int = 30) -> List[str]:
@@ -47,33 +81,10 @@ def split_sentences(text: str, min_chars: int = 30) -> List[str]:
     - Ngắt theo dấu chấm, chấm than, chấm hỏi kèm khoảng trắng.
     - Gom các đoạn quá ngắn (< min_chars) vào câu tiếp theo để tránh đọc giật cục.
     """
-    if not text:
+    if not text or not text.strip():
         return []
-    import re
 
-    # Sử dụng sentinel placeholder để bảo vệ các dấu chấm không phải ranh giới câu
-    DOT_PLACEHOLDER = "@@DOT@@"
-    protected = text.strip()
-
-    # 1. Bảo vệ dấu chấm lửng (...)
-    protected = re.sub(r"\.{3,}", "@@ELLIPSIS@@", protected)
-
-    # 2. Bảo vệ số thập phân và phân cách hàng nghìn (ví dụ: 50.000, 1.5, 2.500.000)
-    protected = re.sub(r"(\d+)\.(\d+)", r"\1" + DOT_PLACEHOLDER + r"\2", protected)
-    protected = re.sub(r"(\d+)\.(\d+)", r"\1" + DOT_PLACEHOLDER + r"\2", protected)
-
-    # 3. Bảo vệ các từ viết tắt phổ biến có dấu chấm (TP., Tp., TS., Ts., ThS., BS., PGS., GS., Đ/c, v.v., Số., v.v)
-    common_abbrs = [
-        r"TP", r"Tp", r"TS", r"Ts", r"ThS", r"BS", r"PGS", r"GS",
-        r"Đ/c", r"đ/c", r"Số", r"số", r"v\.v", r"tr", r"k/g", r"K/g"
-    ]
-    for abbr in common_abbrs:
-        protected = re.sub(rf"\b{abbr}\.", abbr.replace(".", DOT_PLACEHOLDER) + DOT_PLACEHOLDER, protected)
-
-    # 4. Bảo vệ tên miền internet (ví dụ .gov.vn, .vn, .com, .edu.vn)
-    protected = re.sub(r"\.(gov|vn|com|org|edu|net)\b", DOT_PLACEHOLDER + r"\1", protected)
-
-    # 5. Tách thành các đoạn thô dựa trên ranh giới câu thực sự: dấu câu (. ! ? hoặc xuống dòng) theo sau bởi khoảng trắng
+    protected = _protect_non_boundary_dots(text, strip_text=True)
     raw_chunks = re.split(r"(?<=[.!?\n])\s+", protected)
 
     sentences = []
@@ -82,13 +93,11 @@ def split_sentences(text: str, min_chars: int = 30) -> List[str]:
         chunk = chunk.strip()
         if not chunk:
             continue
-        if not current_buf:
-            current_buf = chunk
-        else:
-            current_buf += " " + chunk
+        current_buf = chunk if not current_buf else f"{current_buf} {chunk}"
 
-        # Kiểm tra xem câu đệm hiện tại có kết thúc bằng dấu chấm/than/hỏi thực sự không
-        has_ending_punct = any(current_buf.endswith(p) for p in [".", "!", "?", "@@ELLIPSIS@@"])
+        has_ending_punct = any(
+            current_buf.endswith(p) for p in [".", "!", "?", _ELLIPSIS_PLACEHOLDER]
+        )
         if len(current_buf) >= min_chars and has_ending_punct:
             sentences.append(current_buf)
             current_buf = ""
@@ -99,14 +108,44 @@ def split_sentences(text: str, min_chars: int = 30) -> List[str]:
         else:
             sentences.append(current_buf)
 
-    # Khôi phục các sentinel placeholder về lại dấu chấm gốc
     restored_sentences = []
     for s in sentences:
-        s_restored = s.replace(DOT_PLACEHOLDER, ".").replace("@@ELLIPSIS@@", "...").strip()
+        s_restored = _restore_protected_dots(s).strip()
         if s_restored:
             restored_sentences.append(s_restored)
 
-    return restored_sentences if restored_sentences else [text.strip()]
+    cleaned_fallback = text.strip()
+    return restored_sentences if restored_sentences else ([cleaned_fallback] if cleaned_fallback else [])
+
+
+def iter_stream_sentences(token_iter: Iterable[str], min_chars: int = 25) -> Iterator[str]:
+    """
+    Bóc tách ranh giới câu tăng dần trực tiếp trên luồng token LLM (`chain.stream`):
+    - Chỉ tách khi gặp dấu câu kèm khoảng trắng/xuống dòng để không cắt nhầm giữa token `50.` + `000`.
+    - Tái sử dụng quy tắc bảo vệ số tiền, thập phân, viết tắt và tên miền của `split_sentences`.
+    """
+    raw_buf = ""
+    for token in token_iter:
+        if not token:
+            continue
+        raw_buf += str(token)
+        protected = _protect_non_boundary_dots(raw_buf, strip_text=False)
+        flushed_pos = 0
+        for match in _STREAM_BOUNDARY_RE.finditer(protected):
+            candidate = protected[flushed_pos:match.end()]
+            if len(candidate.strip()) >= min_chars:
+                restored = _restore_protected_dots(candidate).strip()
+                if restored:
+                    yield restored
+                flushed_pos = match.end()
+        if flushed_pos > 0:
+            raw_buf = _restore_protected_dots(protected[flushed_pos:])
+
+    tail = raw_buf.strip()
+    if tail:
+        for sentence in split_sentences(tail, min_chars=min_chars):
+            if sentence.strip():
+                yield sentence.strip()
 
 
 class TextToSpeech:
@@ -115,11 +154,14 @@ class TextToSpeech:
         voice: str = TTS_VOICE,
         rate: str = TTS_RATE,
         pitch: str = TTS_PITCH,
-        engine_mode: Optional[str] = None
+        engine_mode: Optional[str] = None,
+        cb_cooldown_sec: Optional[float] = None,
+        cb_failure_threshold: int = 1,
     ):
         """
         Khởi tạo cấu hình Text-to-Speech:
         - engine_mode: 'hybrid' (ưu tiên Online, rớt mạng chuyển Local), 'edge' (chỉ Online), 'local' (thuần Offline)
+        - cb_cooldown_sec: thời gian giữ trạng thái OPEN sau khi Edge-TTS lỗi để tránh chờ timeout lặp lại (~9s/câu)
         """
         self.voice = voice
         self.rate = rate
@@ -128,6 +170,16 @@ class TextToSpeech:
         self.local_engine = LocalTTSEngine()
         self._synth_lock = threading.Lock()
         self._play_lock = threading.Lock()
+        self._cb_lock = threading.Lock()
+        self._cb_state: str = "CLOSED"
+        self._cb_consecutive_failures: int = 0
+        self._cb_open_until: float = 0.0
+        self._cb_last_error: Optional[str] = None
+        self._cb_failure_threshold: int = max(1, int(cb_failure_threshold))
+        default_cd = float(os.getenv("TTS_CB_COOLDOWN_SEC", "180.0"))
+        self._cb_cooldown_sec: float = max(
+            0.0, default_cd if cb_cooldown_sec is None else float(cb_cooldown_sec)
+        )
         self._streaming_stop_event: Optional[threading.Event] = None
         self._init_mixer()
         self.fallback_audio_path: Optional[Path] = None
@@ -135,6 +187,86 @@ class TextToSpeech:
             self.fallback_audio_path = generate_offline_chime()
         except Exception:
             pass
+
+    def get_circuit_breaker_status(self) -> Dict[str, Any]:
+        """Trả về trạng thái hiện tại của Circuit Breaker nhớ lỗi Edge-TTS."""
+        with self._cb_lock:
+            now = self._now_monotonic()
+            state = self._cb_state
+            remaining = 0.0
+            if state == "OPEN":
+                if now < self._cb_open_until:
+                    remaining = round(self._cb_open_until - now, 2)
+                else:
+                    state = "HALF_OPEN"
+            return {
+                "state": state,
+                "open_remaining_sec": remaining,
+                "cooldown_sec": self._cb_cooldown_sec,
+                "consecutive_failures": self._cb_consecutive_failures,
+                "failure_threshold": self._cb_failure_threshold,
+                "last_error": self._cb_last_error,
+            }
+
+    def reset_circuit_breaker(self) -> None:
+        """Đặt lại Circuit Breaker về trạng thái CLOSED."""
+        with self._cb_lock:
+            self._cb_state = "CLOSED"
+            self._cb_consecutive_failures = 0
+            self._cb_open_until = 0.0
+            self._cb_last_error = None
+
+    @staticmethod
+    def _now_monotonic() -> float:
+        """Tách đồng hồ monotonic để kiểm thử Circuit Breaker độc lập với event loop asyncio."""
+        return time.monotonic()
+
+    def _begin_edge_attempt(self) -> Tuple[bool, str]:
+        """Kiểm tra có được phép gọi Edge-TTS hay bỏ qua nhanh sang Local khi mạch đang OPEN."""
+        with self._cb_lock:
+            now = self._now_monotonic()
+            if self._cb_state == "OPEN":
+                if now < self._cb_open_until:
+                    return False, "OPEN"
+                self._cb_state = "HALF_OPEN"
+                return True, "HALF_OPEN"
+            return True, self._cb_state
+
+    @staticmethod
+    def _format_exc(exc: Exception) -> str:
+        """Định dạng ngoại lệ kèm tên lớp (tránh log rỗng khi TimeoutError có str(e) == '')."""
+        msg = str(exc).strip()
+        return f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
+
+    def _record_edge_success(self) -> None:
+        with self._cb_lock:
+            was_degraded = self._cb_state != "CLOSED"
+            self._cb_state = "CLOSED"
+            self._cb_consecutive_failures = 0
+            self._cb_open_until = 0.0
+            self._cb_last_error = None
+        if was_degraded:
+            print("[✅ CIRCUIT BREAKER CLOSED] Edge-TTS đã phục hồi kết nối bình thường.")
+
+    def _record_edge_failure(self, err_msg: str) -> bool:
+        """Ghi nhận lỗi Edge-TTS; trả về True nếu vừa chuyển sang trạng thái OPEN."""
+        tripped = False
+        with self._cb_lock:
+            self._cb_last_error = err_msg
+            self._cb_consecutive_failures += 1
+            if self._cb_cooldown_sec > 0.0 and (
+                self._cb_state == "HALF_OPEN"
+                or self._cb_consecutive_failures >= self._cb_failure_threshold
+            ):
+                tripped = self._cb_state != "OPEN"
+                self._cb_state = "OPEN"
+                self._cb_open_until = self._now_monotonic() + self._cb_cooldown_sec
+        if tripped:
+            print(
+                f"[🛡️ CIRCUIT BREAKER -> OPEN] Edge-TTS lỗi ({self._cb_consecutive_failures}x), "
+                f"nhớ trạng thái và bỏ qua Edge trong {self._cb_cooldown_sec:.0f}s."
+            )
+        return tripped
 
     def get_fallback_audio(self) -> Optional[Path]:
         """Lấy đường dẫn tệp âm báo dự phòng offline (Circuit Breaker Local Fallback)."""
@@ -155,24 +287,15 @@ class TextToSpeech:
                 print(f"[!] Lỗi khởi tạo pygame mixer: {e}")
 
     def _cleanup_old_cache(self, max_files: int = 15):
-        """Tự động dọn dẹp các tệp âm thanh MP3 tạm thời cũ, chỉ giữ lại max_files tệp mới nhất."""
-        try:
-            mp3_files = sorted(DATA_DIR.glob("tts_*.mp3"), key=lambda p: p.stat().st_mtime, reverse=True)
-            if len(mp3_files) > max_files:
-                for old_file in mp3_files[max_files:]:
-                    try:
-                        old_file.unlink()
-                    except Exception:
-                        pass
-        except Exception:
-            pass
+        """Tự động dọn dẹp các tệp âm thanh tạm (.mp3/.wav) cũ và tệp rỗng 0-byte."""
+        cleanup_tts_cache(max_files=max_files)
 
     async def _async_synthesize(self, text: str, output_path: Path, timeout: float = 4.5, max_retries: int = 2):
         """
         Hàm bất đồng bộ gọi API edge-tts với cơ chế Circuit Breaker & Voice Consistency:
         - Giới hạn timeout cứng (mặc định 4.5s) cho mỗi lần gọi để triệt tiêu vĩnh viễn nguy cơ treo socket 60-80s.
         - Tự động thử lại max_retries lần nếu rớt gói mạng ngắn hạn.
-        - Giữ nguyên giọng đọc được chọn (self.voice) để đảm bảo tính nhất quán (tránh nhảy xen kẽ giọng Nam/Nữ).
+        - Tự động xóa file rỗng/dở dang nếu quá trình lưu bị timeout hoặc lỗi.
         """
         last_error = None
         for attempt in range(1, max_retries + 1):
@@ -187,32 +310,84 @@ class TextToSpeech:
                 await asyncio.wait_for(communicate.save(str(output_path)), timeout=timeout)
                 if output_path.exists() and output_path.stat().st_size > 300:
                     return
+                if output_path.exists():
+                    try:
+                        output_path.unlink()
+                    except Exception:
+                        pass
+                last_error = RuntimeError("Edge-TTS tạo tệp âm thanh rỗng hoặc không hợp lệ.")
             except (asyncio.TimeoutError, Exception) as e:
                 last_error = e
+                if output_path.exists() and output_path.stat().st_size <= 300:
+                    try:
+                        output_path.unlink()
+                    except Exception:
+                        pass
                 if attempt < max_retries:
                     await asyncio.sleep(0.3)
         if last_error:
             raise last_error
 
+    def _fallback_synthesize_result(
+        self,
+        cleaned_text: str,
+        target_path: Path,
+        start_time: float,
+        fallback_on_error: bool,
+        announce_hybrid: bool = True,
+    ) -> Dict[str, Any]:
+        """Chuyển mạch sang Local TTS (hybrid) hoặc âm báo Chime (khi Edge-TTS không khả dụng)."""
+        if self.engine_mode == "hybrid":
+            if announce_hybrid:
+                print("[🔄 HYBRID TTS] Đang chuyển mạch nhanh sang Local TTS cục bộ...")
+            try:
+                local_res = self.local_engine.synthesize(
+                    cleaned_text, target_path.with_suffix(".wav")
+                )
+                if local_res.get("audio_path") and Path(local_res["audio_path"]).exists():
+                    result = dict(local_res)
+                    result["local_synth_sec"] = result.get("latency_sec", 0.0)
+                    result["latency_sec"] = round(time.time() - start_time, 2)
+                    result["is_fallback"] = True
+                    return result
+            except Exception as local_err:
+                print(f"[!] Lỗi Local TTS: {local_err}")
+
+        fallback_path = self.get_fallback_audio() if fallback_on_error else None
+        return {
+            "audio_path": fallback_path,
+            "cleaned_text": cleaned_text,
+            "latency_sec": round(time.time() - start_time, 2),
+            "is_fallback": fallback_path is not None,
+        }
+
     async def synthesize_async(
         self,
         text: str,
-        output_path: Optional[Union[str, Path]] = None
+        output_path: Optional[Union[str, Path]] = None,
+        fallback_on_error: bool = False,
     ) -> Dict[str, Any]:
-        """Phiên bản async trực tiếp phục vụ cho FastAPI / ROS 2 Bridge trong tương lai."""
+        """Phiên bản async trực tiếp phục vụ cho FastAPI / ROS 2 Bridge và Circuit Breaker nhớ trạng thái."""
         start_time = time.time()
         cleaned_text = normalize_for_tts(text)
         if not cleaned_text:
-            return {"audio_path": None, "cleaned_text": "", "latency_sec": 0.0}
+            return {"audio_path": None, "cleaned_text": "", "latency_sec": 0.0, "is_fallback": False}
 
-        if output_path:
-            target_path = Path(output_path)
-        else:
-            target_path = DATA_DIR / f"tts_{int(time.time()*1000)}.mp3"
+        if self.engine_mode == "local":
+            return self.local_engine.synthesize(cleaned_text, output_path)
+
+        target_path = Path(output_path) if output_path else DATA_DIR / f"tts_{int(time.time()*1000)}.mp3"
         target_path.parent.mkdir(parents=True, exist_ok=True)
+
+        allowed, cb_state = self._begin_edge_attempt()
+        if not allowed:
+            return self._fallback_synthesize_result(
+                cleaned_text, target_path, start_time, fallback_on_error, announce_hybrid=False
+            )
 
         try:
             await self._async_synthesize(cleaned_text, target_path)
+            self._record_edge_success()
             if target_path != DEFAULT_TTS_AUDIO and target_path.exists():
                 try:
                     import shutil
@@ -221,13 +396,23 @@ class TextToSpeech:
                     pass
             self._cleanup_old_cache(max_files=15)
         except Exception as e:
-            print(f"[!] Lỗi kết nối tổng hợp giọng nói Edge-TTS (async): {e}")
-            return {"audio_path": None, "cleaned_text": cleaned_text, "latency_sec": round(time.time() - start_time, 2)}
+            err_desc = self._format_exc(e)
+            print(f"[!] Lỗi kết nối tổng hợp giọng nói Edge-TTS (async): {err_desc}")
+            if target_path.exists() and target_path.stat().st_size <= 300:
+                try:
+                    target_path.unlink()
+                except Exception:
+                    pass
+            self._record_edge_failure(err_desc)
+            return self._fallback_synthesize_result(
+                cleaned_text, target_path, start_time, fallback_on_error, announce_hybrid=True
+            )
 
         return {
             "audio_path": target_path,
             "cleaned_text": cleaned_text,
-            "latency_sec": round(time.time() - start_time, 2)
+            "latency_sec": round(time.time() - start_time, 2),
+            "is_fallback": False,
         }
 
     def synthesize(
@@ -237,14 +422,14 @@ class TextToSpeech:
         fallback_on_error: bool = False
     ) -> Dict[str, Any]:
         """
-        Tổng hợp giọng nói từ văn bản (Hỗ trợ Kiến trúc Hybrid Dual-Engine):
+        Tổng hợp giọng nói từ văn bản (Hỗ trợ Kiến trúc Hybrid Dual-Engine & Stateful Circuit Breaker):
         1. Chuẩn hóa text (tẩy markdown, đọc từ viết tắt)
         2. Nếu engine_mode == 'local': Sinh bằng Local TTS (Piper ONNX / Windows SAPI).
-        3. Nếu engine_mode in ('hybrid', 'edge'): Thử Edge-TTS, nếu lỗi tự động chuyển mạch sang Local TTS.
-        4. Kích hoạt Local Fallback Chime nếu mọi engine đều gặp sự cố.
+        3. Nếu Circuit Breaker đang OPEN: Bỏ qua Edge-TTS tức thì sang Local TTS (~0.10s).
+        4. Nếu CLOSED/HALF_OPEN: Thử Edge-TTS; nếu lỗi, nhớ trạng thái OPEN và chuyển Local TTS.
         """
         start_time = time.time()
-        
+
         # 1. Chuẩn hóa câu nói
         cleaned_text = normalize_for_tts(text)
         if not cleaned_text:
@@ -260,12 +445,15 @@ class TextToSpeech:
             return self.local_engine.synthesize(cleaned_text, output_path)
 
         with self._synth_lock:
-            # 2. Đường dẫn file đầu ra (dùng timestamp tránh va chạm giữa các luồng)
-            if output_path:
-                target_path = Path(output_path)
-            else:
-                target_path = DATA_DIR / f"tts_{int(time.time()*1000)}.mp3"
+            target_path = Path(output_path) if output_path else DATA_DIR / f"tts_{int(time.time()*1000)}.mp3"
             target_path.parent.mkdir(parents=True, exist_ok=True)
+
+            # Kiểm tra Circuit Breaker trước khi thử mạng Edge-TTS
+            allowed, cb_state = self._begin_edge_attempt()
+            if not allowed:
+                return self._fallback_synthesize_result(
+                    cleaned_text, target_path, start_time, fallback_on_error, announce_hybrid=False
+                )
 
             # 3. Chạy tổng hợp giọng nói an toàn (tránh lỗi lồng Event Loop khi chạy trong web server)
             try:
@@ -289,6 +477,8 @@ class TextToSpeech:
                         pass
                     raise
 
+                self._record_edge_success()
+
                 # Tạo bản copy vào file mặc định để tương thích các script cũ
                 if target_path != DEFAULT_TTS_AUDIO and target_path.exists():
                     try:
@@ -296,29 +486,21 @@ class TextToSpeech:
                         shutil.copyfile(target_path, DEFAULT_TTS_AUDIO)
                     except Exception:
                         pass
-                
+
                 # Tự động dọn dẹp các tệp mp3 cũ để bảo vệ dung lượng đĩa
                 self._cleanup_old_cache(max_files=15)
             except Exception as e:
-                print(f"[!] Lỗi kết nối tổng hợp giọng nói Edge-TTS: {e}")
-                # Kích hoạt cơ chế Chuyển mạch Lai (Hybrid Dual-Engine Fallback)
-                if self.engine_mode == "hybrid":
-                    print("[🔄 HYBRID TTS] Đang tự động chuyển mạch sang Local TTS cục bộ...")
+                err_desc = self._format_exc(e)
+                print(f"[!] Lỗi kết nối tổng hợp giọng nói Edge-TTS ({cb_state}): {err_desc}")
+                if target_path.exists() and target_path.stat().st_size <= 300:
                     try:
-                        local_res = self.local_engine.synthesize(cleaned_text, target_path.with_suffix(".wav"))
-                        if local_res.get("audio_path") and Path(local_res["audio_path"]).exists():
-                            local_res["is_fallback"] = True
-                            return local_res
-                    except Exception as local_err:
-                        print(f"[!] Lỗi Local TTS: {local_err}")
-
-                fallback_path = self.get_fallback_audio() if fallback_on_error else None
-                return {
-                    "audio_path": fallback_path,
-                    "cleaned_text": cleaned_text,
-                    "latency_sec": round(time.time() - start_time, 2),
-                    "is_fallback": fallback_path is not None
-                }
+                        target_path.unlink()
+                    except Exception:
+                        pass
+                self._record_edge_failure(err_desc)
+                return self._fallback_synthesize_result(
+                    cleaned_text, target_path, start_time, fallback_on_error, announce_hybrid=True
+                )
 
         latency_sec = round(time.time() - start_time, 2)
         return {
@@ -340,11 +522,11 @@ class TextToSpeech:
             if not Path(audio_file).exists():
                 print(f"[!] Không tìm thấy file âm thanh để phát: {audio_file}")
                 return
-            
+
             try:
                 pygame.mixer.music.load(audio_file)
                 pygame.mixer.music.play()
-                
+
                 if block:
                     while pygame.mixer.music.get_busy():
                         pygame.time.Clock().tick(20)
@@ -355,8 +537,10 @@ class TextToSpeech:
 
     def stop(self):
         """Dừng phát âm thanh ngay lập tức và giải phóng file."""
-        if self._streaming_stop_event is not None:
-            self._streaming_stop_event.set()
+        with self._cb_lock:
+            stop_ev = self._streaming_stop_event
+        if stop_ev is not None:
+            stop_ev.set()
         if pygame.mixer.get_init():
             pygame.mixer.music.stop()
             try:
@@ -374,6 +558,29 @@ class TextToSpeech:
             print(f"[*] Đang phát ra loa ({self.voice})...")
             self.play(res["audio_path"], block=block)
         return res
+
+    def _drain_audio_queue_playback(
+        self,
+        audio_queue: queue.Queue,
+        stop_worker: threading.Event,
+        should_play: bool,
+    ) -> float:
+        """Phát tuần tự các file âm thanh từ hàng đợi FIFO và trả về tổng thời lượng phát."""
+        playback_sec = 0.0
+        while True:
+            if stop_worker.is_set():
+                break
+            try:
+                next_audio = audio_queue.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if next_audio is None:
+                break
+            if should_play and Path(next_audio).exists() and not stop_worker.is_set():
+                t0 = time.time()
+                self.play(next_audio, block=True)
+                playback_sec += time.time() - t0
+        return round(playback_sec, 2)
 
     def speak_streaming(
         self,
@@ -394,7 +601,7 @@ class TextToSpeech:
 
         cleaned_text = normalize_for_tts(text)
         if not cleaned_text:
-            return {"audio_path": None, "cleaned_text": "", "ttfa_sec": 0.0, "total_sec": 0.0}
+            return {"audio_path": None, "cleaned_text": "", "ttfa_sec": 0.0, "total_sec": 0.0, "is_fallback": False}
 
         sentences = split_sentences(cleaned_text)
         if len(sentences) <= 1:
@@ -405,19 +612,21 @@ class TextToSpeech:
                     on_first_audio_callback(ttfa)
                 except Exception:
                     pass
+            playback_sec = 0.0
             if should_play and res["audio_path"] and res["audio_path"].exists():
+                t_p = time.time()
                 self.play(res["audio_path"], block=block)
+                playback_sec = round(time.time() - t_p, 2)
             return {
                 "audio_path": res["audio_path"],
                 "cleaned_text": cleaned_text,
                 "ttfa_sec": ttfa,
                 "total_sec": round(time.time() - start_time, 2),
-                "is_fallback": res.get("is_fallback", False)
+                "playback_sec": playback_sec,
+                "is_fallback": bool(res.get("is_fallback", False)),
             }
 
-        # Nếu có từ 2 câu trở lên: Áp dụng cơ chế Pipelined Audio Queue gối đầu
-        import queue
-        audio_queue = queue.Queue()
+        audio_queue: queue.Queue = queue.Queue()
         stop_worker = threading.Event()
         self._streaming_stop_event = stop_worker
 
@@ -433,31 +642,53 @@ class TextToSpeech:
                     pass
 
             first_audio = first_res["audio_path"]
-            is_fallback = first_res.get("is_fallback", False)
+            used_fallback = bool(first_res.get("is_fallback", False))
 
-            # 2. Kiểm tra nếu câu đầu tiên hoàn toàn không tổng hợp được (mọi engine đều lỗi)
-            if not first_audio or not first_audio.exists():
+            # 2. Nếu câu đầu tiên hoàn toàn không tổng hợp được (mọi engine đều lỗi)
+            if not first_audio or not Path(first_audio).exists():
                 fallback = self.get_fallback_audio()
+                playback_sec = 0.0
                 if should_play and fallback and fallback.exists():
                     print("[🛡️ CIRCUIT BREAKER] Kích hoạt âm báo cục bộ (Offline Fallback Chime) khi mọi engine TTS gián đoạn.")
+                    t_p = time.time()
                     self.play(fallback, block=block)
+                    playback_sec = round(time.time() - t_p, 2)
                 return {
                     "audio_path": fallback,
                     "cleaned_text": cleaned_text,
                     "ttfa_sec": ttfa,
                     "total_sec": round(time.time() - start_time, 2),
-                    "is_fallback": True
+                    "playback_sec": playback_sec,
+                    "is_fallback": True,
                 }
 
-            # 3. Khởi tạo luồng ngầm để tổng hợp các câu tiếp theo (gối đầu)
-            # Khóa tính nhất quán giọng đọc (Voice Consistency Lock):
-            # Nếu câu 1 đã chuyển mạch sang Local TTS (Piper) do mạng lỗi,
-            # các câu tiếp theo trong lượt nói này sẽ dùng thẳng Local TTS để tránh phát xen kẽ 2 giọng!
-            use_local_only_for_rest = is_fallback or (self.engine_mode == "local")
+            # 2b. Nếu câu đầu tiên chỉ rơi về offline_fallback_chime (vd engine_mode='edge' hoặc local đều lỗi),
+            # phát duy nhất 1 lần Chime, không tổng hợp tiếp các câu còn lại sang Local/Chime khác.
+            if (
+                used_fallback
+                and self.fallback_audio_path is not None
+                and Path(first_audio) == Path(self.fallback_audio_path)
+            ):
+                playback_sec = 0.0
+                if should_play:
+                    t_p = time.time()
+                    self.play(first_audio, block=block)
+                    playback_sec = round(time.time() - t_p, 2)
+                return {
+                    "audio_path": first_audio,
+                    "cleaned_text": cleaned_text,
+                    "ttfa_sec": ttfa,
+                    "total_sec": round(time.time() - start_time, 2),
+                    "playback_sec": playback_sec,
+                    "is_fallback": True,
+                }
+
+            # 3. Khóa tính nhất quán giọng đọc (Voice Consistency Lock)
+            use_local_only_for_rest = used_fallback or (self.engine_mode == "local")
 
             def background_synthesizer():
-                nonlocal use_local_only_for_rest
-                for idx, s in enumerate(sentences[1:], 2):
+                nonlocal use_local_only_for_rest, used_fallback
+                for s in sentences[1:]:
                     if stop_worker.is_set():
                         break
                     try:
@@ -467,28 +698,24 @@ class TextToSpeech:
                             s_res = self.synthesize(s, fallback_on_error=True)
                             if s_res.get("is_fallback", False):
                                 use_local_only_for_rest = True
+                                used_fallback = True
                         if s_res.get("audio_path") and Path(s_res["audio_path"]).exists():
                             audio_queue.put(Path(s_res["audio_path"]))
-                    except Exception as e:
+                    except Exception:
                         pass
-                audio_queue.put(None)  # Sentinel báo hiệu kết thúc
+                audio_queue.put(None)
 
             worker_thread = threading.Thread(target=background_synthesizer, daemon=True)
             worker_thread.start()
 
-            # 4. Phát câu 1 ra loa ngay lập tức trong khi câu 2 đang tải ngầm (nếu bật phát âm thanh)
-            if should_play and first_audio and first_audio.exists():
+            playback_sec = 0.0
+            if should_play and first_audio and Path(first_audio).exists():
+                t_p = time.time()
                 self.play(first_audio, block=True)
+                playback_sec += time.time() - t_p
 
-            # 5. Lần lượt lấy các câu tiếp theo từ hàng đợi để phát liền mạch
-            while True:
-                if stop_worker.is_set():
-                    break
-                next_audio = audio_queue.get()
-                if next_audio is None:
-                    break
-                if should_play and next_audio.exists() and not stop_worker.is_set():
-                    self.play(next_audio, block=True)
+            playback_sec += self._drain_audio_queue_playback(audio_queue, stop_worker, should_play)
+            worker_thread.join(timeout=1.0)
 
             total_time = round(time.time() - start_time, 2)
             return {
@@ -496,7 +723,146 @@ class TextToSpeech:
                 "cleaned_text": cleaned_text,
                 "ttfa_sec": ttfa,
                 "total_sec": total_time,
-                "is_fallback": False
+                "playback_sec": round(playback_sec, 2),
+                "is_fallback": bool(used_fallback),
+            }
+        finally:
+            stop_worker.set()
+            if self._streaming_stop_event is stop_worker:
+                self._streaming_stop_event = None
+
+    def speak_from_token_stream(
+        self,
+        token_iter: Iterable[str],
+        on_first_audio_callback: Optional[Callable[[float], None]] = None,
+        block: bool = True,
+        play_audio: Optional[bool] = None,
+        min_chars: int = 25,
+    ) -> Dict[str, Any]:
+        """
+        Pipeline Token-to-Speech Streaming thực thụ (LLM Token Stream -> Sentence Queue -> TTS -> Speaker):
+        - Luồng 1 (Producer): gom token từ LLM và cắt ranh giới câu ngay khi câu 1 hoàn chỉnh.
+        - Luồng 2 (Synthesizer): tổng hợp song song câu vào `audio_queue`, khóa nhất quán giọng đọc và hỗ trợ Circuit Breaker.
+        - Luồng chính (Consumer): phát câu 1 ngay khi sẵn sàng trong khi LLM vẫn đang sinh các câu tiếp theo.
+        """
+        start_time = time.time()
+        should_play = play_audio if play_audio is not None else block
+
+        sentence_queue: queue.Queue = queue.Queue()
+        audio_queue: queue.Queue = queue.Queue()
+        stop_worker = threading.Event()
+        self._streaming_stop_event = stop_worker
+
+        raw_chunks: List[str] = []
+        sentences_emitted: List[str] = []
+        first_audio_holder: List[Optional[Path]] = [None]
+        ttfa_holder: List[float] = [0.0]
+        synth_sec_holder: List[float] = [0.0]
+        state_flags = {
+            "used_fallback": False,
+            "use_local_only": self.engine_mode == "local",
+            "first_audio_fired": False,
+            "chime_only": False,
+        }
+
+        def token_producer() -> None:
+            def _capturing_iter() -> Iterator[str]:
+                for tok in token_iter:
+                    if tok:
+                        s_tok = str(tok)
+                        raw_chunks.append(s_tok)
+                        yield s_tok
+
+            try:
+                for sent in iter_stream_sentences(_capturing_iter(), min_chars=min_chars):
+                    if stop_worker.is_set():
+                        break
+                    sentences_emitted.append(sent)
+                    sentence_queue.put(sent)
+            except Exception as exc:
+                print(f"[!] Lỗi đọc luồng token LLM: {exc}")
+            finally:
+                sentence_queue.put(None)
+
+        def synth_worker() -> None:
+            t_synth0 = time.time()
+            try:
+                while True:
+                    sent = sentence_queue.get()
+                    if sent is None:
+                        break
+                    if stop_worker.is_set() or state_flags["chime_only"]:
+                        break
+
+                    try:
+                        if state_flags["use_local_only"] and state_flags["first_audio_fired"]:
+                            s_res = self.local_engine.synthesize(sent)
+                        else:
+                            s_res = self.synthesize(sent, fallback_on_error=True)
+                            if s_res.get("is_fallback", False):
+                                state_flags["used_fallback"] = True
+                                state_flags["use_local_only"] = True
+
+                        if not s_res.get("cleaned_text"):
+                            continue
+
+                        audio_path = s_res.get("audio_path")
+                        if not state_flags["first_audio_fired"]:
+                            state_flags["first_audio_fired"] = True
+                            ttfa_val = round(time.time() - start_time, 2)
+                            ttfa_holder[0] = ttfa_val
+                            if not audio_path or not Path(audio_path).exists():
+                                fb = self.get_fallback_audio()
+                                if fb and fb.exists():
+                                    audio_path = fb
+                                    state_flags["used_fallback"] = True
+                            if audio_path and Path(audio_path).exists():
+                                first_audio_holder[0] = Path(audio_path)
+                            if on_first_audio_callback:
+                                try:
+                                    on_first_audio_callback(ttfa_val)
+                                except Exception:
+                                    pass
+                            if (
+                                state_flags["used_fallback"]
+                                and self.fallback_audio_path is not None
+                                and first_audio_holder[0] == self.fallback_audio_path
+                            ):
+                                audio_queue.put(first_audio_holder[0])
+                                state_flags["chime_only"] = True
+                                continue
+
+                        if audio_path and Path(audio_path).exists():
+                            audio_queue.put(Path(audio_path))
+                    except Exception:
+                        pass
+            finally:
+                synth_sec_holder[0] = round(time.time() - t_synth0, 2)
+                audio_queue.put(None)
+
+        try:
+            producer_thread = threading.Thread(target=token_producer, daemon=True)
+            synth_thread = threading.Thread(target=synth_worker, daemon=True)
+            producer_thread.start()
+            synth_thread.start()
+
+            playback_sec = self._drain_audio_queue_playback(audio_queue, stop_worker, should_play)
+            producer_thread.join(timeout=30.0)
+            synth_thread.join(timeout=30.0)
+
+            full_text = "".join(raw_chunks).strip()
+            cleaned_full = normalize_for_tts(full_text) if full_text else ""
+            total_time = round(time.time() - start_time, 2)
+            return {
+                "audio_path": first_audio_holder[0],
+                "text": full_text,
+                "cleaned_text": cleaned_full,
+                "ttfa_sec": ttfa_holder[0],
+                "tts_synth_sec": synth_sec_holder[0],
+                "total_sec": total_time,
+                "playback_sec": playback_sec,
+                "sentences_count": len(sentences_emitted),
+                "is_fallback": bool(state_flags["used_fallback"]),
             }
         finally:
             stop_worker.set()

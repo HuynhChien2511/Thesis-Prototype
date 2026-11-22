@@ -26,43 +26,56 @@ class TestCircuitBreakerConditions(unittest.TestCase):
     def setUp(self):
         self.tts = TextToSpeech(engine_mode="edge")
         self.dummy_mp3 = PROTOTYPE_DIR / "tests" / "test_cb_output.mp3"
-        self.dummy_mp3.write_bytes(b"MOCK_MP3_DATA")
+        self.dummy_last_mp3 = PROTOTYPE_DIR / "tests" / "test_cb_last.mp3"
 
     def tearDown(self):
-        if self.dummy_mp3.exists():
-            try:
-                self.dummy_mp3.unlink()
-            except Exception:
-                pass
+        for p in (self.dummy_mp3, self.dummy_last_mp3):
+            if p.exists():
+                try:
+                    p.unlink()
+                except Exception:
+                    pass
 
     def test_condition_1_normal_network(self):
         """
         1. Trạng thái MẠNG BÌNH THƯỜNG:
-        Mạng phản hồi tức thì (~0.1s), tổng hợp thành công, không cần retry.
+        Mạng phản hồi tức thì (~0.1s), chạy toàn bộ synthesize() -> normalize_for_tts() -> _async_synthesize().
         """
-        dummy_file = self.dummy_mp3
+        comm_calls = 0
 
-        with patch.object(self.tts, "synthesize", return_value={"audio_path": dummy_file, "cleaned_text": "Xin chào quý công dân.", "latency_sec": 0.35, "is_fallback": False}) as mock_synth:
+        class FastCommunicate:
+            def __init__(self, text, voice, rate, pitch):
+                self.text = text
+
+            async def save(self, out_file):
+                nonlocal comm_calls
+                comm_calls += 1
+                Path(out_file).write_bytes(b"MOCK_VALID_MP3_STREAM_" * 20)
+
+        with patch("src.audio.tts.DEFAULT_TTS_AUDIO", self.dummy_last_mp3), \
+             patch("edge_tts.Communicate", side_effect=FastCommunicate):
             start = time.time()
-            res = self.tts.synthesize("Xin chào quý công dân.")
+            res = self.tts.synthesize("Xin chào **quý công dân**.", output_path=self.dummy_mp3)
             elapsed = time.time() - start
 
-            self.assertIsNotNone(res["audio_path"])
-            self.assertTrue(Path(res["audio_path"]).exists())
-            self.assertFalse(res.get("is_fallback", False))
-            self.assertLess(res["latency_sec"], 1.0)
-            print(f"\n[NORMAL MẠNG] Độ trễ: {res['latency_sec']}s | Trạng thái Circuit Breaker: CLOSED (Hoạt động tốt)")
+        self.assertEqual(comm_calls, 1)
+        self.assertEqual(res["audio_path"], self.dummy_mp3)
+        self.assertEqual(res["cleaned_text"], "Xin chào quý công dân.")
+        self.assertTrue(self.dummy_mp3.exists())
+        self.assertGreater(self.dummy_mp3.stat().st_size, 300)
+        self.assertFalse(res.get("is_fallback", False))
+        self.assertLess(res["latency_sec"], 1.0)
+        self.assertLess(elapsed, 1.0)
+        print(f"\n[NORMAL MẠNG] Độ trễ thực thi: {res['latency_sec']}s | Trạng thái Circuit Breaker: CLOSED (Hoạt động tốt)")
 
     def test_condition_2_slow_network_timeout_enforcement(self):
         """
         2. Trạng thái MẠNG CHẬM / TREO SOCKET:
-        Mô phỏng máy chủ TTS bị treo không phản hồi (> 4.5s).
-        Xác minh thuật toán Circuit Breaker:
-          - Watchdog Timeout 4.5s cắt đứt lần 1.
-          - Chờ 0.3s backoff.
-          - Watchdog Timeout 4.5s cắt đứt lần 2 (thử lại lần cuối).
-          - Tổng thời gian chặn đứng trần ở: 4.5 + 0.3 + 4.5 = 9.3s (thay vì treo 60-80s).
-          - Ứng dụng không bị crash, trả về kết quả an toàn.
+        Mô phỏng máy chủ TTS bị treo không phản hồi.
+        Xác minh thuật toán Circuit Breaker thực sự:
+          - Watchdog asyncio.wait_for cắt timeout và xóa file 0-byte / dở dang.
+          - Tự động retry đúng max_retries=2 lần với backoff.
+          - synthesize(..., fallback_on_error=True) kích hoạt fallback chime an toàn.
         """
         timeout = 4.5
         max_retries = 2
@@ -72,71 +85,236 @@ class TestCircuitBreakerConditions(unittest.TestCase):
         worst_case_time = max_retries * timeout + (max_retries - 1) * backoff
         self.assertEqual(worst_case_time, 9.3, "Trần thời gian tối đa phải là đúng 9.3s")
 
-        # Xác thực cơ chế đếm số lần retry và xử lý timeout trong synthesize
-        attempt_calls = 0
+        # 2A. Kiểm tra trực tiếp asyncio.wait_for hủy tác vụ treo & retry đúng 2 lần + xóa file 0-byte
+        slow_attempts = 0
 
-        def mock_hanging_run(coro):
-            nonlocal attempt_calls
-            attempt_calls += 1
-            # Đóng coroutine để tránh warning RuntimeWarning: coroutine was never awaited
-            try:
-                coro.close()
-            except Exception:
+        class HangingCommunicate:
+            def __init__(self, text, voice, rate, pitch):
                 pass
-            raise asyncio.TimeoutError("Socket connection timed out at 4.5s")
 
-        with patch("asyncio.run", side_effect=mock_hanging_run):
-            res = self.tts.synthesize("Thử nghiệm câu hỏi thủ tục.", fallback_on_error=True)
-            self.assertEqual(attempt_calls, 1)
-            self.assertTrue(res.get("is_fallback", False))
-            self.assertIsNotNone(res["audio_path"])
+            async def save(self, out_file):
+                nonlocal slow_attempts
+                slow_attempts += 1
+                Path(out_file).write_bytes(b"")  # tạo file rỗng 0-byte trước khi socket treo
+                await asyncio.sleep(0.25)
 
-        print(f"[SLOW MẠNG] Watchdog Circuit Breaker: Trần tối đa {worst_case_time}s | Chặn đứng nguy cơ treo 60-80s")
+        with patch("edge_tts.Communicate", side_effect=HangingCommunicate):
+            with self.assertRaises(asyncio.TimeoutError):
+                asyncio.run(
+                    self.tts._async_synthesize(
+                        "Thử nghiệm câu hỏi thủ tục.",
+                        self.dummy_mp3,
+                        timeout=0.05,
+                        max_retries=2,
+                    )
+                )
+
+        self.assertEqual(slow_attempts, 2)
+        self.assertFalse(self.dummy_mp3.exists(), "File 0-byte tạo ra trước timeout phải bị xóa sạch!")
+
+        # 2B. Kiểm tra synthesize(..., fallback_on_error=True) chạy đủ 2 lần thử lại và fallback chime
+        synth_attempts = 0
+
+        class TimeoutCommunicate:
+            def __init__(self, text, voice, rate, pitch):
+                pass
+
+            async def save(self, out_file):
+                nonlocal synth_attempts
+                synth_attempts += 1
+                Path(out_file).write_bytes(b"PARTIAL")
+                raise asyncio.TimeoutError("Socket connection timed out at 4.5s")
+
+        with patch("src.audio.tts.DEFAULT_TTS_AUDIO", self.dummy_last_mp3), \
+             patch("edge_tts.Communicate", side_effect=TimeoutCommunicate):
+            res = self.tts.synthesize("Thử nghiệm câu hỏi thủ tục.", output_path=self.dummy_mp3, fallback_on_error=True)
+
+        self.assertEqual(synth_attempts, 2)
+        self.assertFalse(self.dummy_mp3.exists())
+        self.assertTrue(res.get("is_fallback", False))
+        self.assertIsNotNone(res["audio_path"])
+        print(f"[SLOW MẠNG] Watchdog Circuit Breaker: Retried {synth_attempts}x, trần cấu hình {worst_case_time}s")
 
     def test_condition_3_disconnected_network_and_local_fallback(self):
         """
         3. Trạng thái MẤT MẠNG HOÀN TOÀN & KÍCH HOẠT FALLBACK CỤC BỘ:
-        Mô phỏng socket rớt lập tức (ConnectionResetError / Không có internet).
-        Xác minh:
-          - Bắt lỗi tức thì trong < 0.1s.
-          - Kích hoạt âm báo cục bộ offline_fallback_chime.wav.
-          - Trả quyền điều khiển ngay, không bị treo loa hay đóng băng ứng dụng.
+        Mock lỗi mạng ở edge_tts.Communicate (không mock asyncio.run):
+          - Lượt 1: retry -> chuyển mạch Circuit Breaker sang OPEN & phát Chime dự phòng.
+          - Lượt 2 (khi đang OPEN): bỏ qua mạng ngay (< 0.05s) và vẫn trả Chime an toàn.
         """
         fallback_file = self.tts.get_fallback_audio()
         self.assertIsNotNone(fallback_file)
         self.assertTrue(fallback_file.exists())
 
-        with patch("asyncio.run", side_effect=ConnectionResetError("Network unreachable")):
-            start = time.time()
-            res = self.tts.synthesize("Xin chào", fallback_on_error=True)
-            elapsed = time.time() - start
+        class OfflineCommunicate:
+            def __init__(self, text, voice, rate, pitch):
+                pass
+
+            async def save(self, _out):
+                raise ConnectionResetError("Network unreachable")
+
+        with patch("src.audio.tts.DEFAULT_TTS_AUDIO", self.dummy_last_mp3), \
+             patch("edge_tts.Communicate", side_effect=OfflineCommunicate) as mock_comm:
+            res = self.tts.synthesize("Xin chào", output_path=self.dummy_mp3, fallback_on_error=True)
 
             self.assertIsNotNone(res["audio_path"])
             self.assertTrue(Path(res["audio_path"]).exists())
             self.assertTrue(res.get("is_fallback", False))
             self.assertEqual(res["audio_path"], fallback_file)
-            self.assertLess(elapsed, 0.5, "Thời gian chuyển sang fallback cục bộ phải < 0.5s")
-            print(f"[DISCONNECTED MẠNG] Chuyển đổi Local Fallback Chime tức thì sau {elapsed:.3f}s: {res['audio_path'].name}")
+            self.assertEqual(mock_comm.call_count, 2)
+
+            # Lượt 2 khi mạch OPEN: bỏ qua Edge-TTS tức thì (< 0.05s)
+            start = time.time()
+            res2 = self.tts.synthesize("Xin chào lần hai", output_path=self.dummy_mp3, fallback_on_error=True)
+            elapsed2 = time.time() - start
+            self.assertEqual(mock_comm.call_count, 2)
+            self.assertEqual(res2["audio_path"], fallback_file)
+            self.assertTrue(res2.get("is_fallback", False))
+            self.assertLess(elapsed2, 0.05)
+            print(f"[DISCONNECTED MẠNG] Fallback Chime OK (turn 2 OPEN bypass={elapsed2:.4f}s)")
 
     def test_condition_4_streaming_fallback_when_offline(self):
         """
-        4. Kiểm tra speak_streaming khi toàn bộ kết nối internet bị ngắt:
-        - TTFA vẫn được ghi nhận.
-        - Phát âm báo offline fallback ra loa (mock).
-        - Trả về kết quả hoàn chỉnh có is_fallback=True.
+        4. Kiểm tra speak_streaming khi mất mạng qua edge_tts.Communicate (không mock synthesize):
+        - Câu 1 thử tổng hợp thật -> lỗi -> fallback sang offline_fallback_chime.wav.
+        - TTFA được ghi nhận, is_fallback=True, play() được gọi đúng file Chime.
         """
         fallback_file = self.tts.get_fallback_audio()
         text = "Thủ tục cấp thẻ căn cước công dân được thực hiện tại bộ phận Một cửa. Quý khách vui lòng chuẩn bị đầy đủ hồ sơ theo hướng dẫn."
-        with patch.object(self.tts, "synthesize", return_value={"audio_path": None, "cleaned_text": "text", "latency_sec": 0.05}), \
+
+        class OfflineCommunicate:
+            def __init__(self, text, voice, rate, pitch):
+                pass
+
+            async def save(self, _out):
+                raise ConnectionResetError("Offline streaming")
+
+        with patch("src.audio.tts.DEFAULT_TTS_AUDIO", self.dummy_last_mp3), \
+             patch("edge_tts.Communicate", side_effect=OfflineCommunicate), \
              patch.object(self.tts, "play") as mock_play:
             start = time.time()
             res = self.tts.speak_streaming(text, play_audio=True)
             elapsed = time.time() - start
 
             self.assertTrue(res.get("is_fallback", False))
-            self.assertIsNotNone(res["audio_path"])
+            self.assertEqual(res["audio_path"], fallback_file)
+            self.assertIsNotNone(res.get("ttfa_sec"))
             mock_play.assert_called_once_with(fallback_file, block=True)
-            print(f"[STREAMING OFFLINE] Kích hoạt Chime dự phòng mượt mà, thời gian đáp ứng: {elapsed:.3f}s")
+            print(f"[STREAMING OFFLINE] Chime dự phòng thực qua speak_streaming: {elapsed:.3f}s")
+
+    def test_condition_5_stateful_open_circuit_memory_and_half_open_recovery(self):
+        """
+        5. Kiểm tra Circuit Breaker CÓ TRÍ NHỚ (CLOSED -> OPEN -> HALF_OPEN -> CLOSED):
+        Mock ở biên mạng edge_tts.Communicate và đồng hồ time.monotonic (không dùng sleep flaky).
+        """
+        dummy_wav = PROTOTYPE_DIR / "tests" / "test_cb_local_fallback.wav"
+        dummy_wav.write_bytes(b"RIFF" + b"\x00" * 600)
+        try:
+            fake_clock = [1000.0]
+
+            class FlakyCommunicate:
+                calls = 0
+
+                def __init__(self, text, voice, rate, pitch):
+                    pass
+
+                async def save(self, out_path):
+                    FlakyCommunicate.calls += 1
+                    # Lượt 1 có max_retries=2 -> fail ở lần 1 & 2, lần 3 (HALF_OPEN recovery) thành công
+                    if FlakyCommunicate.calls <= 2:
+                        raise ConnectionResetError("Simulated Edge outage")
+                    Path(out_path).write_bytes(b"VALID_MP3_RECOVERED_" * 25)
+
+            local_res = {
+                "audio_path": dummy_wav,
+                "cleaned_text": "Xin chào.",
+                "latency_sec": 0.05,
+                "engine": "piper_onnx",
+            }
+
+            with patch.object(TextToSpeech, "_now_monotonic", side_effect=lambda: fake_clock[0]), \
+                 patch("src.audio.tts.DEFAULT_TTS_AUDIO", self.dummy_last_mp3), \
+                 patch("edge_tts.Communicate", side_effect=FlakyCommunicate):
+                hybrid_tts = TextToSpeech(engine_mode="hybrid", cb_cooldown_sec=10.0, cb_failure_threshold=1)
+                self.assertEqual(hybrid_tts.get_circuit_breaker_status()["state"], "CLOSED")
+
+                with patch.object(hybrid_tts.local_engine, "synthesize", return_value=local_res) as mock_local, \
+                     patch.object(hybrid_tts, "play"):
+                    # Lượt 1: thử Edge qua _async_synthesize (2 lần) -> OPEN & fallback Local
+                    r1 = hybrid_tts.synthesize("Xin chào công dân.", output_path=self.dummy_mp3, fallback_on_error=True)
+                    self.assertTrue(r1.get("is_fallback"))
+                    self.assertEqual(FlakyCommunicate.calls, 2)
+                    self.assertEqual(hybrid_tts.get_circuit_breaker_status()["state"], "OPEN")
+
+                    # Lượt 2: trong cooldown -> OPEN bypass Edge tức thì (0 lần gọi thêm)
+                    r2 = hybrid_tts.synthesize("Câu thứ hai khi đang OPEN.", output_path=self.dummy_mp3, fallback_on_error=True)
+                    self.assertTrue(r2.get("is_fallback"))
+                    self.assertEqual(FlakyCommunicate.calls, 2)
+                    self.assertEqual(mock_local.call_count, 2)
+
+                    # Lượt 3: speak_streaming đa câu khi OPEN -> vẫn bypass Edge
+                    r3 = hybrid_tts.speak_streaming(
+                        "Thủ tục này nộp tại bộ phận Một cửa. Thời gian xử lý dự kiến là ba ngày làm việc.",
+                        play_audio=False,
+                    )
+                    self.assertTrue(r3.get("is_fallback"))
+                    self.assertEqual(FlakyCommunicate.calls, 2)
+
+                    # Tiến đồng hồ vượt cooldown 10.0s -> HALF_OPEN -> thử Edge -> CLOSED
+                    fake_clock[0] += 10.5
+                    self.assertEqual(hybrid_tts.get_circuit_breaker_status()["state"], "HALF_OPEN")
+                    r4 = hybrid_tts.synthesize("Mạng đã phục hồi.", output_path=self.dummy_mp3, fallback_on_error=True)
+                    self.assertFalse(r4.get("is_fallback"))
+                    self.assertEqual(FlakyCommunicate.calls, 3)
+                    self.assertEqual(hybrid_tts.get_circuit_breaker_status()["state"], "CLOSED")
+        finally:
+            if dummy_wav.exists():
+                dummy_wav.unlink()
+
+    def test_condition_6_empty_timeout_error_logged_and_fallback_total_latency(self):
+        """
+        6. Kiểm tra thông qua luồng thật _async_synthesize + synthesize khi Edge ném asyncio.TimeoutError():
+        - Ghi rõ tên lớp 'TimeoutError' khi str(e) == "".
+        - latency_sec phản ánh thời gian chờ + backoff thực tế, và giữ nguyên local_synth_sec.
+        """
+        dummy_wav = PROTOTYPE_DIR / "tests" / "test_cb_timeout_fallback.wav"
+        dummy_wav.write_bytes(b"RIFF" + b"\x00" * 600)
+        try:
+            hybrid_tts = TextToSpeech(engine_mode="hybrid", cb_cooldown_sec=30.0, cb_failure_threshold=1)
+
+            class EmptyTimeoutCommunicate:
+                def __init__(self, text, voice, rate, pitch):
+                    pass
+
+                async def save(self, _out):
+                    raise asyncio.TimeoutError()
+
+            local_res = {
+                "audio_path": dummy_wav,
+                "cleaned_text": "Xin chào.",
+                "latency_sec": 0.04,
+                "engine": "piper_onnx",
+            }
+
+            with patch("src.audio.tts.DEFAULT_TTS_AUDIO", self.dummy_last_mp3), \
+                 patch("edge_tts.Communicate", side_effect=EmptyTimeoutCommunicate), \
+                 patch.object(hybrid_tts.local_engine, "synthesize", return_value=local_res), \
+                 patch.object(hybrid_tts, "play"):
+                res = hybrid_tts.synthesize(
+                    "Dạ, chúng ta đã đến Bàn Hướng dẫn rồi ạ.",
+                    output_path=self.dummy_mp3,
+                    fallback_on_error=True,
+                )
+            cb = hybrid_tts.get_circuit_breaker_status()
+            self.assertEqual(cb["state"], "OPEN")
+            self.assertEqual(cb["last_error"], "TimeoutError")
+            self.assertTrue(res["is_fallback"])
+            self.assertEqual(res["local_synth_sec"], 0.04)
+            # Tối thiểu phải chờ 0.3s backoff giữa 2 lần thử trong _async_synthesize
+            self.assertGreaterEqual(res["latency_sec"], 0.25)
+        finally:
+            if dummy_wav.exists():
+                dummy_wav.unlink()
 
 
 def generate_circuit_breaker_report():
@@ -193,5 +371,7 @@ def generate_circuit_breaker_report():
 
 
 if __name__ == "__main__":
-    generate_circuit_breaker_report()
+    if "--report" in sys.argv:
+        sys.argv.remove("--report")
+        generate_circuit_breaker_report()
     unittest.main()

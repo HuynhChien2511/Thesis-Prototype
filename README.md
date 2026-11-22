@@ -1,11 +1,11 @@
 # 🤖 AI Voice-Interactive Assistant for Vietnamese Public Administrative Services
 ## Nguyên Mẫu Robot AI Tư Vấn Dịch Vụ Hành Chính Công Tương Tác Đa Phương Thức & Giọng Nói 2 Chiều
 
-[![Tests](https://img.shields.io/badge/Unit%20Tests-106%2F106%20(104%20Pass%2C%202%20Expected%20Failures)-success?style=for-the-badge&logo=python)](tests/)
+[![Tests](https://img.shields.io/badge/Unit%20Tests-156%2F156%20(154%20Pass%2C%202%20Expected%20Failures)-success?style=for-the-badge&logo=python)](tests/)
 [![Python](https://img.shields.io/badge/Python-3.11-blue?style=for-the-badge&logo=python)](requirements.txt)
 [![CUDA](https://img.shields.io/badge/CUDA-12.0%20RTX%203050-76B900?style=for-the-badge&logo=nvidia)](src/config.py)
-[![ROS 2](https://img.shields.io/badge/ROS%202-Lyrical%20%2F%20Nav2-22314E?style=for-the-badge&logo=ros)](docs/robot_ros2_system_integration_spec.md)
-[![LLM](https://img.shields.io/badge/LLM-Gemini%202.5%20Flash%20%2F%20OpenAI%20%2F%20Ollama-orange?style=for-the-badge&logo=google)](src/config.py)
+[![ROS 2](https://img.shields.io/badge/ROS%202-Lyrical%20%2F%20Nav2%20%2F%20SLAM%20%2F%20twist__mux-22314E?style=for-the-badge&logo=ros)](ros2_config/README.md)
+[![LLM](https://img.shields.io/badge/LLM-Gemini%20Flash--Lite%20%2F%20OpenAI%20%2F%20Ollama-orange?style=for-the-badge&logo=google)](src/config.py)
 [![TTS](https://img.shields.io/badge/TTS-Hybrid%20Dual--Engine%20(Edge%20%2B%20Local%20TTS)-brightgreen?style=for-the-badge)](src/audio/tts.py)
 
 > **Đề tài tốt nghiệp**: Thiết kế và Hiện thực Robot Trợ lý Di động Tự hành Ứng dụng ROS 2, SLAM và Mô hình Ngôn ngữ Lớn (*Design and Implementation of an Autonomous Mobile AI Assistant Robot Using ROS 2, SLAM, and Large Language Models*).  
@@ -24,8 +24,8 @@
 4. [Yêu Cầu Hệ Thống & Cài Đặt](#-yêu-cầu-hệ-thống--cài-đặt)
 5. [Cấu Hình Biến Môi Trường (.env)](#-cấu-hình-biến-môi-trường-env)
 6. [Hướng Dẫn Vận Hành Hệ Thống](#-hướng-dẫn-vận-hành-hệ-thống)
-7. [Bộ Kiểm Thử Tự Động Toàn Diện (100 Tests - 16 Suites)](#-bộ-kiểm-thử-tự-động-toàn-diện-100-tests---16-suites)
-8. [Kết Quả Đánh Giá Thực Nghiệm & Đo Đạc (Week 4 Benchmarks)](#-kết-quả-đánh-giá-thực-nghiệm--đo-đạc-week-4-benchmarks)
+7. [Bộ Kiểm Thử Tự Động Toàn Diện (156 Tests - 22 Suites)](#-bộ-kiểm-thử-tự-động-toàn-diện-156-tests---22-suites)
+8. [Kết Quả Đánh Giá Thực Nghiệm & Đo Đạc (Week 4 & Week 5 Benchmarks)](#-kết-quả-đánh-giá-thực-nghiệm--đo-đạc-week-4--week-5-benchmarks)
 9. [Lộ Trình Phát Triển (Master Roadmap)](#-lộ-trình-phát-triển-master-roadmap)
 10. [Danh Mục Tài Liệu Kỹ Thuật Đi Kèm](#-danh-mục-tài-liệu-kỹ-thuật-đi-kèm)
 11. [Giấy Phép & Tác Quyền](#-giấy-phép--tác-quyền)
@@ -48,16 +48,15 @@ Dự án phát triển một hệ thống robot trợ lý thông minh hoạt đ�
    - *Lớp 2 - Vector Entropy Divergence*: Đo độ chênh lệch entropy cosine giữa các văn bản luật khi người dân phân vân giữa các diện thủ tục ($\Delta \text{score} < 0.08$).
    - *Voice UI Rule of Three*: Định hướng trả lời chỉ gồm 2–3 phương án ngắn gọn, tránh làm quá tải thính giác người nghe. Tự động tái cấu trúc truy vấn hoàn chỉnh gửi tới RAG.
 
-3. **Sentence-Boundary Streaming TTS & Ngắt Cứng Circuit Breaker**:
-   - Tách câu theo ranh giới câu (Sentence-Boundary Splitting) bằng regex bảo vệ dấu chấm số tiền (`50.000 VNĐ`), số thập phân (`1.5 ngày`) và ngày tháng (`01/07/2024`).
-   - Đẩy câu đầu tiên vào hàng đợi phát âm song song ngầm, giảm thời gian cất lời đầu tiên (**TTFA**) từ **$4.50\text{ s}$** xuống chỉ còn **$1.15\text{ -- }1.40\text{ s}$** (giảm **68.2% – 77.8%** độ trễ âm thanh).
-   - Ngắt cứng Circuit Breaker timeout $4.5\text{ s}$ kèm 2 lần thử lại, chặn đứng trần trễ mạng ở mức tối đa $9.3\text{ s}$, triệt tiêu hoàn toàn sự cố treo luồng vô hạn (60–80s) khi đứt kết nối WebSocket.
-   - Kích hoạt âm báo cục bộ offline (*Local Fallback Chime*) 350ms được tạo động bằng thuật toán hòa âm chuẩn khi mất mạng hoàn toàn.
+3. **Token-to-Speech Streaming & Stateful Circuit Breaker (Hybrid Dual-Engine TTS)**:
+   - **Token-to-Speech Streaming (`chain.stream()` → `iter_stream_sentences()` → `speak_from_token_stream()`)**: Bóc tách ranh giới câu tăng dần ngay trong lúc LLM đang nhả token (bảo vệ `50.000 VNĐ`, `1.5 ngày`, `TP. HCM`, `dichvucong.gov.vn`), tổng hợp và phát câu đầu song song trước khi LLM sinh xong câu cuối.
+   - **Sentence-Boundary Streaming TTS**: Đẩy câu đầu tiên vào hàng đợi phát âm song song ngầm (`speak_streaming`), giảm TTFA mô hình phân tích từ $4.50\text{ s}$ xuống **$1.15\text{ -- }1.40\text{ s}$**.
+   - **Stateful Circuit Breaker Có Trí Nhớ (`CLOSED → OPEN → HALF_OPEN`)**: Ngắt cứng timeout $4.5\text{ s}$ kèm 2 lần thử lại (trần $9.3\text{ s}$); khi Edge-TTS lỗi liên tiếp, mở mạch `OPEN` trong `TTS_CB_COOLDOWN_SEC=180s` để bỏ qua gọi mạng lặp lại và rẽ thẳng sang **Piper ONNX cục bộ (`~0.10 s`)** hoặc *Local Fallback Chime* 350ms, tự thử lại khi sang `HALF_OPEN`.
 
 4. **Thị giác Máy tính (CV) & Developer Telemetry HUD 960x720**:
    - Luồng camera không trễ (`VideoCaptureThread`), YOLOv8n ($53\text{ FPS}$) và bộ theo dõi thuần Python (`PersonTracker`) gán Track ID, chống spam chào hỏi người cũ, hỗ trợ Multimodal VQA đọc giấy tờ.
    - Cửa sổ HUD thời gian thực đạt $45\text{ -- }53\text{ FPS}$, hiển thị chi tiết FPS, latency từng chặng (STT, RAG, TTS, TTFA), trạng thái đàm thoại (`LISTENING`, `THINKING`, `SPEAKING`, `CLARIFYING`), Track ID và Pinned Procedure.
-   - Hỗ trợ phím tắt thử nghiệm tức thời (`Space` PTT, `1-6` bơm câu hỏi mẫu, `L` giả lập rời đi, `C` toggle camera).
+   - Hỗ trợ phím tắt thử nghiệm tức thời trên cửa sổ HUD & Terminal (`Space` bắt đầu/dừng Mic không đụng `stdin`, `1-6` demo kịch bản, `L` bật Lễ tân, `P` tạm dừng chào, `Q/ESC` thoát an toàn).
 
 ---
 
@@ -81,12 +80,12 @@ flowchart TB
         subgraph CoreAI["Não bộ Tri thức RAG & LLM"]
             RAG["Administrative RAG (ChromaDB)"]
             WebFall["Adaptive Web Fallback (Tavily)"]
-            LLM["Google Gemini 2.5 Flash"]
+            LLM["Google Gemini Flash-Lite\n(gemini-flash-lite-latest)"]
             VQA["Multimodal VQA Snapshot"]
         end
 
         subgraph Actuation["Khuôn miệng & Phản hồi"]
-            StreamTTS["Sentence-Boundary Streaming TTS\n(Pipelined Queue + Circuit Breaker)"] --> Speaker["Loa ngoài (TTFA ~1.35s)"]
+            StreamTTS["Token-to-Speech & Sentence Streaming\n(Stateful Circuit Breaker + Voice Lock)"] --> Speaker["Loa ngoài (Edge / Piper ONNX)"]
             Chime["Local Fallback Chime (Offline)"] -.-> Speaker
             HUD["Developer Telemetry HUD (OpenCV 960x720)"]
         end
@@ -99,7 +98,7 @@ flowchart TB
         AmbigDetector -- "Đủ thông tin / Đã làm rõ" --> SessionMgr
         
         SessionMgr <--> RAG
-        RAG --> LLM --> StreamTTS
+        RAG -- "chain.stream() tokens" --> LLM --> StreamTTS
         RAG -- "Ngoài CSDL nội bộ" --> WebFall --> LLM --> StreamTTS
         CamThread --> VQA --> LLM --> StreamTTS
         YOLO -- "Phát hiện người mới" --> AutoGreet["Proactive Greeting"] --> StreamTTS
@@ -108,7 +107,7 @@ flowchart TB
     end
 
     subgraph Bridge["Tầng Cầu nối Tích hợp (Bridge Layer)"]
-        FastAPI_Bridge["IPC Bridge (FastAPI / WebSocket / Rosbridge)"]
+        FastAPI_Bridge["IPC Bridge (aiohttp REST + RFC6455 WebSocket :8765)"]
     end
 
     subgraph Subsystem2["Phân hệ 2: Robot Autonomous Navigation (WSL 2 Ubuntu)"]
@@ -150,47 +149,69 @@ prototype/
 │   ├── circuit_breaker_evaluation_report.md # Báo cáo đánh giá Circuit Breaker đa điều kiện mạng
 │   ├── vietnamese_segmentation_benchmark_report.md # Đánh giá tách câu 20 trường hợp tiếng Việt phức tạp
 │   ├── streaming_tts_demonstration_guide.md # Sơ đồ Sequence Diagram & Quy trình Streaming
-│   └── robot_ros2_system_integration_spec.md # Đặc tả giao tiếp IPC Bridge với ROS 2 Nav2 / SLAM
+│   ├── robot_ros2_system_integration_spec.md # Đặc tả giao tiếp IPC Bridge với ROS 2 Nav2 / SLAM
+│   ├── latency_validation_report_live_piper.md # Benchmark 30 lượt trực tiếp bằng Piper ONNX cục bộ
+│   ├── benchmark_week5_*.csv             # Dữ liệu đo thực nghiệm Tuần 5 (E-Stop 30, Nav2 E2E, Edge)
+│   └── week5_ros2_evaluation_report.md   # Báo cáo thực nghiệm tích hợp ROS 2 + Gazebo + twist_mux Tuần 5
 ├── src/                                  # Mã nguồn module hóa của hệ thống
-│   ├── config.py                         # Quản lý cấu hình tập trung (.env, đường dẫn, threshold)
-│   ├── pipeline.py                       # Pipeline tích hợp toàn trình (Voice + Vision + Dialogue + RAG + TTS)
+│   ├── config.py                         # Quản lý cấu hình tập trung (.env, đường dẫn, threshold=0.70)
+│   ├── pipeline.py                       # Pipeline tích hợp toàn trình (Token-to-Speech + Vision + ROS 2)
 │   ├── audio/                            # Phân hệ Âm thanh & Xử lý Tiếng nói
 │   │   ├── recorder.py                   # Thu âm mic (PTT, VAD, Auto-Gain peak normalizer x4.7)
 │   │   ├── stt.py                        # Nhận diện giọng nói Faster-Whisper trên CUDA FP16
-│   │   ├── tts.py                        # Tổng hợp tiếng nói Edge-TTS + Local Chime Fallback
-│   │   ├── streaming_tts.py              # Sentence-Boundary Streaming TTS & Circuit Breaker (<1.5s TTFA)
+│   │   ├── tts.py                        # Edge-TTS + Token-to-Speech Streaming + Stateful CB (CLOSED/OPEN/HALF_OPEN)
+│   │   ├── local_tts.py                  # Động cơ Local Offline TTS (Piper ONNX VITS + Windows SAPI5 + Chime)
 │   │   └── text_normalizer.py            # Tẩy Markdown, bảo toàn số tiền, ngày tháng, từ viết tắt
 │   ├── rag/                              # Phân hệ Não bộ Tri thức & Quản lý Hội thoại
-│   │   ├── ingest.py                     # Nạp văn bản, băm đoạn Điều/Khoản, tạo Vector Store ChromaDB
-│   │   ├── retriever.py                  # Truy xuất tài liệu + Adaptive routing + Gemini 2.5 Flash
+│   │   ├── ingest.py                     # Nạp văn bản, băm Điều/Khoản kèm Contextual Header, tạo ChromaDB (cosine)
+│   │   ├── retriever.py                  # Truy xuất tài liệu + query_stream() (`chain.stream`) + Gemini Flash-Lite
 │   │   ├── dialogue_manager.py           # Bộ nhớ 2 Tầng (Pinned Slots + Sliding Window) gán Track ID
 │   │   ├── ambiguity_detector.py         # Bộ lọc Mơ hồ 2 Lớp (Rule Gate + Vector Entropy Divergence)
 │   │   ├── guardrail.py                  # Hàng rào An toàn 4 Tầng (< 0.1ms, lọc rác, chửi thề, tán gẫu)
 │   │   └── web_search.py                 # Tra cứu dự phòng qua Tavily AI Search API
-│   └── vision/                           # Phân hệ Thị giác Máy tính
-│       ├── camera.py                     # Luồng đọc camera không trễ (Zero-lag thread, buffer_size=1)
-│       ├── detector.py                   # Nhận diện người YOLOv8n (53 FPS trên CPU)
-│       ├── tracker.py                    # Bộ theo dõi đa đối tượng thuần Python (IoU + Centroid Tracker)
-│       ├── visual_context.py             # Quản lý ngữ cảnh thị giác & Multimodal VQA Gemini
-│       └── hud_renderer.py               # Render giao diện Developer Telemetry HUD 960x720
-├── tests/                                # 16 Bộ kiểm thử chuẩn hóa với 100 Unit Tests
-│   ├── test_text_normalizer.py           # 8 tests: Làm sạch văn bản, bảo toàn ngày tháng/số tiền
-│   ├── test_tracker_mot.py               # 7 tests: IoU, gán Track ID, chống spam chào hỏi, auto-cleanup
-│   ├── test_guardrail.py                 # 7 tests: Lọc rác âm thanh, chửi thề, tán gẫu, chặn ngoài lề
-│   ├── test_pipeline_guardrail.py        # 5 tests: Tích hợp Guardrail vào Pipeline, bypass RAG
-│   ├── test_knowledge_extended.py        # 6 tests: Thẩm định 10 thủ tục hành chính công mở rộng
-│   ├── test_visual_context.py            # 6 tests: Visual QA đọc giấy tờ, mock Gemini Vision
-│   ├── test_multiturn_dialogue.py        # 7 tests: Bộ nhớ 2 tầng, Pinned Slots, reset slot khi đổi thủ tục
+│   ├── vision/                           # Phân hệ Thị giác Máy tính
+│   │   ├── camera.py                     # Luồng đọc camera không trễ (Zero-lag thread, buffer_size=1)
+│   │   ├── detector.py                   # Nhận diện người YOLOv8n (chạy CPU nhường VRAM cho Whisper)
+│   │   ├── tracker.py                    # Bộ theo dõi đa đối tượng IoU + bù trừ omega_z (/odom)
+│   │   ├── visual_context.py             # Quản lý ngữ cảnh thị giác & Multimodal VQA Gemini
+│   │   └── hud_renderer.py               # Render giao diện Developer Telemetry HUD 960x720 (Pillow UTF-8)
+│   └── ros/                              # Cầu nối IPC Windows AI <-> WSL 2 ROS 2 (Sprint 5)
+│       ├── protocol.py                   # Hợp đồng JSON stdlib, 4 Semantic Waypoints & slug TV
+│       ├── ws_client.py                  # WebSocket Client RFC 6455 thuần stdlib + dò IP WSL NAT
+│       ├── bridge_server.py              # aiohttp.web Server (REST + WebSocket Port 8765)
+│       ├── bridge_client.py              # Phân tích khẩu lệnh trực tiếp, E-Stop & ROSBridgeMonitor
+│       └── ros2_bridge_node.py           # Node ROS 2 (TwistStamped/Twist, twist_mux + /estop_lock, 40Hz odom, Nav2)
+├── ros2_config/                          # Cấu hình SLAM, Nav2, twist_mux, Launch Files & Explorer (Sprint 5)
+│   ├── config/                           # slam_toolbox_online_async.yaml, nav2_waffle_params.yaml, twist_mux.yaml
+│   ├── launch/                           # robot_slam_mapping.launch.py & robot_nav2_navigation.launch.py
+│   ├── maps/                             # office_slam_map.yaml/.pgm (112x103 px) & ảnh preview
+│   └── scripts/                          # auto_slam_explorer.py (quét bản đồ tự hành)
+├── tests/                                # 22 Bộ kiểm thử chuẩn hóa unittest (156 Tests)
+│   ├── test_text_normalizer.py           # 8 tests: Làm sạch văn bản, link Markdown, bảo toàn ngày/tiền/v.v.
+│   ├── test_tracker_mot.py               # 10 tests: IoU (=1/3), TTL chào, ẩn ghost track (>2), biên bbox
+│   ├── test_guardrail.py                 # 8 tests: Lọc rác, chửi thề ("đc"/"100000" hợp lệ), Prompt Injection
+│   ├── test_pipeline_guardrail.py        # 5 tests: Tích hợp Guardrail vào Pipeline, bypass RAG (cô lập DB/env)
+│   ├── test_knowledge_extended.py        # 6 tests: 10 thủ tục, gọi RAG.query() anaphora & lọc ngưỡng
+│   ├── test_visual_context.py            # 7 tests: Visual QA, cận biên, ngoại lệ Vision 503
+│   ├── test_multiturn_dialogue.py        # 8 tests: Pinned Slots, bảo toàn nhóm thủ tục, AWAITING_CLARIFICATION
 │   ├── test_clarification.py             # 6 tests: Bộ lọc mơ hồ 2 lớp, Rule of Three
-│   ├── test_streaming_tts.py             # 6 tests: Tách câu thời gian thực, hàng đợi âm thanh
-│   ├── test_direction2_integration.py    # 6 tests: Tích hợp trọn vẹn Hướng 2 toàn trình
-│   ├── test_circuit_breaker_conditions.py # 4 tests: Đánh giá Circuit Breaker (Normal, Slow, Disconnected)
-│   ├── test_vietnamese_segmentation_benchmark.py # 1 test: Benchmark 20 câu tiếng Việt phức tạp
-│   ├── test_audio_recorder_stt.py        # 8 tests: Auto-gain x4.7, padding 0.3s, Whisper initial prompt
+│   ├── test_streaming_tts.py             # 8 tests: Tách câu văn bản & token stream, Token-to-Speech FIFO
+│   ├── test_direction2_integration.py    # 7 tests: Tích hợp Hướng 2 qua RAG.query() + Token-to-Speech
+│   ├── test_circuit_breaker_conditions.py # 6 tests: Mock Communicate, _now_monotonic(), streaming Chime & TimeoutError
+│   ├── test_vietnamese_segmentation_benchmark.py # 2 tests: Benchmark 20 câu tiếng Việt & ca biên rỗng/thập phân
+│   ├── test_audio_recorder_stt.py        # 9 tests: Auto-gain x4.7, padding 0.3s, record_until_event, Whisper prompt
 │   ├── test_ros2_ipc_bridge.py           # 8 tests: Giao thức IPC Bridge, Nav2 Goal, /cmd_vel e-stop, odom
-│   ├── test_rag_advanced.py              # 8 tests: Ngưỡng Cosine 0.55, Contextual Header, Accentless query
-│   └── test_negative_and_stress.py       # 7 tests: Prompt injection, Stress 5400 chars, API 503, 2 Expected Failures
+│   ├── test_ros2_bridge_runtime.py       # 9 tests: Runtime E2E WS <50ms, direct NLU, /odom monitor, HTTP 400 NaN
+│   ├── test_benchmark_week5_report.py    # 4 tests: Thống kê thực nghiệm, request_id, map_xy & báo cáo Tuần 5
+│   ├── test_rag_advanced.py              # 10 tests: Lọc ngưỡng, Contextual Header + dòng 2, Cosine, query_stream
+│   ├── test_negative_and_stress.py       # 7 tests: Prompt injection thuần, Stress 5.280 chars, NaN/Inf audio, 2 xfail
+│   ├── test_local_tts.py                 # 7 tests: Local TTS trong TemporaryDirectory, siết fallback chime
+│   ├── test_ros2_bridge_node.py          # 6 tests: ROS 2 Bridge Node E-Stop 100Hz, goal_id isolation, server_is_ready
+│   ├── test_web_search_rag.py            # 4 tests: TavilyWebSearch (key, .gov.vn, HTTP 401/429/timeout) & query_web_search
+│   └── test_pipeline_and_vision_modules.py # 10 tests: Chọn làm rõ '1', VQA/ROS/cleanup, Detector, HUD None-safe, SLAM 0.19/-inf
 ├── benchmark_latency.py                  # Script đo đạc tự động 30 lượt và vẽ biểu đồ phân phối trễ
+├── benchmark_week5_ros2.py               # [SPRINT 5] Benchmark >=30 E-Stop, Nav2 E2E & Edge Cases trên Gazebo
+├── benchmark_week5_report.py             # [SPRINT 5] Thống kê, vẽ biểu đồ Matplotlib & sinh báo cáo Tuần 5
 ├── demo_streaming_tts.py                 # Script demo âm thanh Streaming TTS trực quan cất tiếng sau ~1.2s
 ├── dev_mode.py                           # Điểm chạy Dev HUD độc lập
 ├── main.py                               # Điểm khởi chạy chính đa chế độ
@@ -215,8 +236,8 @@ prototype/
 ### 2. Các bước cài đặt chi tiết
 
 ```powershell
-# Bước 1: Di chuyển vào thư mục prototype
-cd d:\Thesis\prototype
+# Bước 1: Di chuyển vào thư mục kho mã nguồn
+cd Thesis-Prototype
 
 # Bước 2: Khởi tạo môi trường ảo Python (khuyến nghị Python 3.11)
 python -m venv .venv
@@ -238,6 +259,8 @@ pip install nvidia-cublas-cu12 nvidia-cudnn-cu12 nvidia-cuda-nvrtc-cu12
 python src/rag/ingest.py
 ```
 
+*(Phía Ubuntu WSL 2 dùng ROS 2 Lyrical, cài bổ sung gói trọng tài vận tốc: `sudo apt install ros-lyrical-twist-mux`.)*
+
 ---
 
 ## ⚙️ Cấu Hình Biến Môi Trường (.env)
@@ -256,13 +279,13 @@ Mở tệp `.env` và điền khóa API của bạn:
 # Lựa chọn nhà cung cấp LLM: "gemini", "openai" hoặc "ollama"
 LLM_PROVIDER=gemini
 GOOGLE_API_KEY=your_gemini_api_key_here
-GEMINI_MODEL=gemini-2.5-flash
+GEMINI_MODEL=gemini-flash-lite-latest
 GEMINI_EMBEDDING_MODEL=models/gemini-embedding-001
 
 # Cấu hình RAG
 CHUNK_SIZE=800
 CHUNK_OVERLAP=150
-SIMILARITY_THRESHOLD=0.55
+SIMILARITY_THRESHOLD=0.70
 
 # Cấu hình Faster-Whisper STT (CUDA GPU)
 WHISPER_MODEL=medium
@@ -278,6 +301,7 @@ TTS_ENGINE=hybrid
 TTS_VOICE=vi-VN-HoaiMyNeural
 TTS_RATE=+0%
 TTS_PITCH=+0Hz
+TTS_CB_COOLDOWN_SEC=180
 
 # Cấu hình Web Fallback
 ENABLE_WEB_SEARCH_FALLBACK=true
@@ -290,7 +314,7 @@ YOLO_MODEL_PATH=yolov8n.pt
 YOLO_DEVICE=cpu
 PERSON_CONFIDENCE_THRESHOLD=0.5
 PROACTIVE_GREETING_ENABLED=true
-PROACTIVE_GREETING_RATIO=0.15
+PROACTIVE_GREETING_RATIO=0.20
 PROACTIVE_COOLDOWN_SEC=20.0
 ```
 
@@ -306,14 +330,16 @@ python dev_mode.py
 ```
 
 * **Phím bấm tương tác trực quan:**
-  * <kbd>Space</kbd> (Giữ để nói): Kích hoạt thu âm Microphone thực tế qua Faster-Whisper.
-  * <kbd>1</kbd>: Giả lập hỏi thủ tục cấp thẻ Căn cước công dân.
-  * <kbd>2</kbd>: Thử nghiệm ghi nhớ ngữ cảnh đa lượt (*"Lệ phí của nó là bao nhiêu?"* $\to$ Hệ thống tự kế thừa từ câu 1).
-  * <kbd>5</kbd>: Kích hoạt câu hỏi mơ hồ để kiểm tra bộ lọc Rule-of-Three (*"Tôi muốn làm thủ tục đất đai"*).
-  * <kbd>6</kbd>: Thử nghiệm Persona / Tán gẫu công sở (*"Bạn tên là gì, bạn biết hát không?"* $\to$ Bypass RAG trả lời tức thì).
-  * <kbd>L</kbd>: Giả lập khách rời đi $\to$ Robot chào tạm biệt và dọn sạch Session Memory.
-  * <kbd>C</kbd>: Bật / tắt luồng camera Vision.
-  * <kbd>Q</kbd>: Thoát hệ thống.
+  * <kbd>Space</kbd> (Nhấn): Kích hoạt thu âm Microphone thực tế qua Faster-Whisper (Push-to-Talk).
+  * <kbd>1</kbd> / <kbd>a</kbd>: Demo Thủ tục Căn cước (*"Làm thẻ căn cước công dân cần giấy tờ gì?"*, RAG nội bộ).
+  * <kbd>2</kbd> / <kbd>b</kbd>: Demo Thủ tục Visa (*Adaptive Web Fallback* qua Tavily).
+  * <kbd>3</kbd> / <kbd>c</kbd>: Demo Tán gẫu (*"Có người yêu chưa?"* $\to$ Guardrail bypass RAG `<0.1ms`).
+  * <kbd>4</kbd> / <kbd>d</kbd>: Demo Thị giác VQA (*"Trước mặt tôi có gì?"* $\to$ Gemini Vision).
+  * <kbd>5</kbd> / <kbd>e</kbd>: Demo Web Search tra cứu thời tiết hôm nay.
+  * <kbd>6</kbd> / <kbd>f</kbd>: Demo Hỏi Mơ hồ (*"Tôi muốn làm căn cước"* $\to$ kích hoạt Clarification Rule of Three).
+  * <kbd>L</kbd>: Bật chế độ Lễ tân quan sát và chào đón khách (`receptionist`).
+  * <kbd>P</kbd>: Tạm dừng / Tiếp tục lời chào chủ động (`pause_greeting`).
+  * <kbd>Q</kbd> / <kbd>ESC</kbd>: Thoát hệ thống an toàn và dọn tài nguyên (`pipeline.cleanup()`).
 
 ### 2. Nghe thử âm thanh Streaming TTS phát ra loa thật (Demo Task 4)
 Kiểm tra khả năng cất lời sau chỉ ~1.2 giây của hệ thống:
@@ -334,83 +360,105 @@ python -c "from src.audio.tts import TextToSpeech; tts = TextToSpeech(engine_mod
 ```
 
 > [!TIP]
-> Bạn có thể đặt `TTS_ENGINE=local` trong file `.env` để robot chạy **100% bằng giọng Piper ONNX nội bộ**, không phụ thuộc vào internet và loại bỏ hoàn toàn việc chuyển đổi giọng.
+> File `.env` vận hành thực địa Tuần 5 khuyến nghị đặt `TTS_ENGINE=local` để robot chạy **100% bằng giọng Piper ONNX nội bộ (`0.14s` warm / `2.59s` cold)**, loại bỏ hoàn toàn tình trạng Edge-TTS backend phản hồi `>10s` với câu dài thực tế (vẫn giữ nguyên mã nguồn `hybrid`/`edge` + Stateful Circuit Breaker trong [`src/audio/tts.py`](src/audio/tts.py) và `.env.example`).
 
 ### 3. Khởi chạy Giao diện Menu Chính
-Hỗ trợ chuyển đổi giữa 6 chế độ vận hành chuẩn của robot:
+Hỗ trợ 6 chế độ vận hành chuẩn của robot (`[1..6]`, gồm `[6] Developer Telemetry HUD`) cùng tùy chọn `[0]` Thoát an toàn (hỗ trợ `--mode {ptt,vad,text,auto,receptionist,dev}`, `--ros-server | --no-ros`, `--no-vision`, `--no-tts`):
 
 ```powershell
 python main.py
 ```
 
-```text
-================================================================================
-      HỆ THỐNG TRỢ LÝ AI TƯ VẤN DỊCH VỤ HÀNH CHÍNH CÔNG VIỆT NAM
-              (Đề tài tốt nghiệp: AI Robot tương tác giọng nói)
-================================================================================
-  🧠 Mô hình LLM          : GEMINI (gemini-2.5-flash)
-  🎧 Nhận diện tiếng nói  : Faster-Whisper (medium) trên [CUDA]
-  🗣️  Tổng hợp giọng nói   : Edge-TTS Streaming (vi-VN-HoaiMyNeural)
-  📚 Cơ sở dữ liệu RAG    : ChromaDB (10 thủ tục hành chính công)
-  🛡️  Ngưỡng chống ảo giác: 0.55 (Nghiêm ngặt trích dẫn Điều/Khoản)
-================================================================================
+### 4. Vận hành Điều hướng Tự hành ROS 2 + SLAM + Nav2 + `twist_mux` (Tuần 5)
 
-  XIN MỜI CHỌN CHẾ ĐỘ HOẠT ĐỘNG:
-  [1] Tương tác giọng nói: Push-to-Talk (Nhấn Enter để nói)
-  [2] Tương tác giọng nói: VAD (Tự động nhận diện khi cất lời)
-  [3] Chế độ gõ phím: Nhập câu hỏi từ bàn phím
-  [4] Chạy Demo tự động 1 câu hỏi mẫu
-  [5] Chế độ Lễ tân tự động (Vision Auto Greeting)
-  [6] Thoát hệ thống
+```bash
+# Ubuntu WSL 2 - Terminal 1: Mở mô phỏng Gazebo
+source /opt/ros/lyrical/setup.bash && export TURTLEBOT3_MODEL=waffle && ros2 launch turtlebot3_gazebo turtlebot3_world.launch.py
+
+# Ubuntu WSL 2 - Terminal 2: Mở Nav2 Stack + twist_mux (tự động nạp office_slam_map.yaml)
+source /opt/ros/lyrical/setup.bash && [ -f ~/ros2_ws/install/setup.bash ] && source ~/ros2_ws/install/setup.bash && ros2 launch ros2_config/launch/robot_nav2_navigation.launch.py
+
+# Ubuntu WSL 2 - Terminal 3: Mở Cầu nối ROS 2 Node (tự chuyển /cmd_vel_bridge & /estop_lock khi có twist_mux)
+source /opt/ros/lyrical/setup.bash && [ -f ~/ros2_ws/install/setup.bash ] && source ~/ros2_ws/install/setup.bash && python3 src/ros/ros2_bridge_node.py
 ```
+
+```powershell
+# Windows - Terminal 4: Chạy Trợ lý AI kết nối ROS 2 + Voice Feedback
+.\.venv\Scripts\python.exe main.py --ros-server --mode text
+
+# Hoặc chạy Benchmark Thực nghiệm Tự động Tuần 5 (>= 30 E-Stop + Nav2 E2E + Edge Cases):
+.\.venv\Scripts\python.exe benchmark_week5_ros2.py
+```
+*(Chi tiết quy trình quét bản đồ SLAM tự hành bằng `auto_slam_explorer.py` xem tại [ros2_config/README.md](ros2_config/README.md)).*
 
 ---
 
-## 📊 Bộ Kiểm Thử Tự Động Toàn Diện (106 Tests - 17 Suites)
+## 📊 Bộ Kiểm Thử Tự Động Toàn Diện (156 Tests - 22 Suites)
 
-Toàn bộ hệ thống được bảo vệ bởi **106 bài kiểm thử tự động**, chuẩn hóa hoàn toàn trên thư viện chuẩn `unittest` của Python, không yêu cầu cài đặt thêm công cụ kiểm thử bên ngoài:
+Toàn bộ hệ thống được bảo vệ bởi **156 bài kiểm thử tự động** (`154 pass + 2 expected failures`), chuẩn hóa hoàn toàn trên thư viện chuẩn `unittest` của Python, không yêu cầu cài đặt thêm công cụ kiểm thử bên ngoài:
 
 ```powershell
-# Chạy toàn bộ 106 bài kiểm thử
+# Chạy toàn bộ 156 bài kiểm thử (22 suites)
 python -m unittest discover -s tests -v
 ```
 
-**Kết quả thực thi:** `Ran 106 tests in 13.224s - OK (expected failures=2)`.
+**Kết quả thực thi kiểm chuẩn mới nhất (22 suites):** **156/156 (`154 PASS`, `2 expected failures`)** *(17 suite không dùng asyncio [123 tests] + 5 suite asyncio `test_local_tts` [7], `test_direction2_integration` [7], `test_circuit_breaker_conditions` [6], `test_ros2_bridge_runtime` [9], `test_web_search_rag` [4] [33 tests])*.
 
 | STT | Tên Bộ Kiểm Thử (`tests/`) | Số test | Phạm vi & Trách nhiệm kiểm thử | Kết quả |
 | :---: | :--- | :---: | :--- | :---: |
-| 1 | `test_text_normalizer.py` | 8 | Tẩy Markdown, bảo toàn số tiền (`50.000 VNĐ`), ngày tháng (`01/07/2024`), chữ viết tắt | ✅ PASS |
-| 2 | `test_tracker_mot.py` | 7 | Tính IoU, gán Track ID, chống spam chào hỏi người cũ, auto-cleanup bộ nhớ | ✅ PASS |
-| 3 | `test_guardrail.py` | 7 | Lọc rác âm thanh, chửi thề, tán gẫu persona công sở, chặn câu hỏi ngoài lề | ✅ PASS |
-| 4 | `test_pipeline_guardrail.py` | 5 | Tích hợp Guardrail vào Pipeline toàn trình, bypass RAG tiết kiệm 100% token | ✅ PASS |
-| 5 | `test_knowledge_extended.py` | 6 | Thẩm định 10 thủ tục hành chính công (Hộ chiếu, Khai sinh, Khai tử, GPLX...) | ✅ PASS |
-| 6 | `test_visual_context.py` | 6 | Multimodal VQA đọc giấy tờ, mô tả đối tượng trước camera, mock Gemini Vision | ✅ PASS |
-| 7 | `test_multiturn_dialogue.py` | 7 | Bộ nhớ 2 tầng, Pinned Session Slots, gán Track ID, reset slot khi đổi thủ tục | ✅ PASS |
+| 1 | `test_text_normalizer.py` | 8 | Tẩy Markdown, link Markdown, bảo toàn số tiền (`50.000 VNĐ`), ngày tháng, `"v.v."` | ✅ PASS |
+| 2 | `test_tracker_mot.py` | 10 | Tính IoU (`1/3`), TTL chào hỏi, ẩn ghost track `missing_frames > 2`, giữ biên bbox | ✅ PASS |
+| 3 | `test_guardrail.py` | 8 | Lọc rác âm thanh, chửi thề (không chặn `"đc"`/`"100000"`), tán gẫu, lạc đề, Prompt Injection | ✅ PASS |
+| 4 | `test_pipeline_guardrail.py` | 5 | Tích hợp Guardrail vào Pipeline (cô lập `vector_db`/`.env`), bypass RAG tiết kiệm token | ✅ PASS |
+| 5 | `test_knowledge_extended.py` | 6 | Thẩm định 10 thủ tục, gọi thật `AdministrativeRAG.query()` anaphora & lọc nhiễu ngưỡng | ✅ PASS |
+| 6 | `test_visual_context.py` | 7 | Multimodal VQA đọc giấy tờ, cận biên không giả dương & xử lý ngoại lệ Gemini Vision | ✅ PASS |
+| 7 | `test_multiturn_dialogue.py` | 8 | Bộ nhớ 2 tầng, bảo toàn slot cùng nhóm thủ tục, `AWAITING_CLARIFICATION` & Auto-Flush | ✅ PASS |
 | 8 | `test_clarification.py` | 6 | Bộ lọc mơ hồ 2 lớp, Fast Rule Gate, Vector Entropy, nguyên tắc Voice UI Rule of Three | ✅ PASS |
-| 9 | `test_streaming_tts.py` | 6 | Tách câu theo dấu ngắt nghỉ, hàng đợi âm thanh ngầm FIFO, cất lời tức thì | ✅ PASS |
-| 10 | `test_direction2_integration.py` | 6 | Tích hợp toàn trình trọn vẹn 4 giai đoạn Hướng 2 | ✅ PASS |
-| 11 | `test_circuit_breaker_conditions.py` | 4 | Đánh giá Circuit Breaker trong 3 điều kiện mạng: Bình thường, Mạng chậm, Mất mạng | ✅ PASS |
-| 12 | `test_vietnamese_segmentation_benchmark.py` | 1 | Benchmark 20 câu tiếng Việt phức tạp (Số tiền, tỷ giá, ngày tháng, văn bản hành chính) | ✅ PASS |
-| 13 | `test_audio_recorder_stt.py` | 8 | Chuẩn hóa âm lượng Auto-Gain x4.7, đệm 0.3s chống nuốt âm, Faster-Whisper prompt | ✅ PASS |
+| 9 | `test_streaming_tts.py` | 8 | Tách câu văn bản & token stream (`iter_stream_sentences`), `speak_from_token_stream` FIFO | ✅ PASS |
+| 10 | `test_direction2_integration.py` | 7 | Tích hợp Hướng 2 toàn trình + Token-to-Speech & Stateful Circuit Breaker | ✅ PASS |
+| 11 | `test_circuit_breaker_conditions.py` | 6 | Mock `edge_tts.Communicate`, lag trần 9.3s, streaming Chime offline, đồng hồ `_now_monotonic()` | ✅ PASS |
+| 12 | `test_vietnamese_segmentation_benchmark.py` | 2 | Benchmark 20 câu hành chính công + ca biên (`""`, `"   "`, đa số thập phân, chấm lửng) | ✅ PASS |
+| 13 | `test_audio_recorder_stt.py` | 9 | Auto-Gain x4.7, đệm 0.3s, `record_until_event` không đụng `stdin`, Faster-Whisper prompt | ✅ PASS |
 | 14 | `test_ros2_ipc_bridge.py` | 8 | Giao thức IPC Bridge, Nav2 Goal Pose, `/cmd_vel` khẩn cấp, `/odom`, pin `/battery_state` | ✅ PASS |
-| 15 | `test_rag_advanced.py` | 8 | Ngưỡng Cosine nghiêm ngặt 0.55, Contextual Header, truy vấn không dấu, Web Fallback | ✅ PASS |
-| 16 | `test_negative_and_stress.py` | 7 | Chống Prompt Injection, Stress 5400 ký tự, API 503, mất camera, **2 Expected Failures** | ✅ PASS* |
-| 17 | `test_local_tts.py` | 6 | Khởi tạo Local TTS, tổng hợp WAV không internet, chế độ local, chuyển mạch hybrid | ✅ PASS |
+| 15 | `test_rag_advanced.py` | 10 | Lọc ngưỡng, Contextual Header + dòng 2, `hnsw:space=cosine`, `query_stream()`, Web Fallback | ✅ PASS |
+| 16 | `test_negative_and_stress.py` | 7 | Prompt Injection thuần, Stress 5.280 ký tự + `split_sentences`, `NaN`/`Inf` audio, **2 Expected Failures** | ✅ PASS* |
+| 17 | `test_local_tts.py` | 7 | Local TTS trong `TemporaryDirectory`, siết Piper/SAPI không lọt chime & Hybrid fallback | ✅ PASS |
+| 18 | `test_ros2_bridge_runtime.py` | 9 | Runtime E2E WS `<50ms`, khẩu lệnh trực tiếp, `/odom` `monitor_clients`, HTTP 400 `NaN` | ✅ PASS |
+| 19 | `test_benchmark_week5_report.py` | 4 | Toán học thống kê mô tả, tương quan `request_id`, `map_xy` & báo cáo Tuần 5 | ✅ PASS |
+| 20 | `test_ros2_bridge_node.py` | 7 | Node ROS 2: E-Stop 100Hz, `twist_mux` + `/estop_lock`, hủy goal, cô lập `goal_id`, `server_is_ready()` | ✅ PASS |
+| 21 | `test_web_search_rag.py` | 4 | `TavilyWebSearch` (`api_key=""`/placeholder, `.gov.vn`, HTTP 401/429/timeout) & `query_web_search` | ✅ PASS |
+| 22 | `test_pipeline_and_vision_modules.py` | 10 | Chọn làm rõ `"1"`, VQA/ROS/`cleanup`, `detector`, HUD `None`-safe, `camera`, `ws_client`, SLAM `0.19`/`-inf` | ✅ PASS |
 
 > 💡 **Về 2 ca kiểm thử chủ động đánh dấu `@unittest.expectedFailure`:**
-> Hệ thống chủ động cài đặt 2 bài test ghi nhận giới hạn kiến trúc hiện tại:
-> 1. *Giới hạn Half-Duplex Barge-in*: Thư viện `pygame.mixer` chưa hỗ trợ ngắt tiếng tức thì trong <50ms khi người dùng nói chen ngang khi robot đang phát loa (dự kiến giải quyết ở Sprint 5 bằng PortAudio non-blocking stream).
-> 2. *Giới hạn Pure IoU Tracker*: Bộ theo dõi thuần IoU mất dấu khi 2 người che khuất nhau hoàn toàn (Occlusion) do chưa tích hợp bộ lọc Kalman Filter (dự kiến bổ sung ByteTrack ở Sprint 6).
+> Hệ thống chủ động cài đặt 2 bài test trong `test_negative_and_stress.py` ghi nhận giới hạn kiến trúc còn mở:
+> 1. *Giới hạn Half-Duplex Barge-in (`Điểm nghẽn 2`)*: Luồng loa phát hiện tại chưa hỗ trợ người dân nói chen ngang để ngắt tức thì trong `<50 ms` khi robot đang đọc (kế hoạch xử lý ở Sprint 6 với Full-Duplex Audio & AEC).
+> 2. *Giới hạn Pure IoU khi quay 180° không có `/odom` (`Điểm nghẽn 4 - trường hợp đứng độc lập`)*: Khi không truyền vận tốc góc $\omega_z$ từ `/odom` (bộ bù trừ `/odom` đã tích hợp cho luồng có ROS 2), tracker thuần IoU mất khớp khi người trượt ngang cực nhanh; cần bổ sung thêm Kalman Filter nếu muốn bám mượt cả khi mất `/odom`.
 > Việc minh bạch giới hạn kiến trúc bằng Unit Test là minh chứng khoa học vững chắc phục vụ hội đồng phản biện luận văn.
 
 ---
 
-## 📈 Kết Quả Đánh Giá Thực Nghiệm & Đo Đạc (Week 4 Benchmarks)
+## 📈 Kết Quả Đánh Giá Thực Nghiệm & Đo Đạc (Week 4 & Week 5 Benchmarks)
 
-Thực hiện theo chỉ đạo nghiên cứu của Cán bộ hướng dẫn **TS. Lê Thanh Lành (Tuần 4)**:
+### A. Tuần 5: Benchmark Trực Tiếp ROS 2 + Gazebo + Nav2 + `twist_mux` (Vòng 2 — 19/11/2026)
+Đo đạc trực tiếp trên Gazebo Sim 10.5.0 (`RTF ≈ 0.189`), bản đồ `office_slam_map.yaml` (`4` semantic waypoints), cầu nối IPC cổng `8765`, `twist_mux` (`/cmd_vel_bridge` + `/estop_lock`) và `TTS_ENGINE=local`:
 
-### 1. Thẩm định định lượng độ trễ âm thanh qua 30 lần đo đạc lặp lại (Task 1)
-Hệ thống đã thực hiện 30 lần chạy benchmark độc lập giữa phương pháp Tuần 2 (Sequential) và Tuần 3-4 (Sentence-Boundary Streaming TTS):
+![Phân phối E-Stop 30 lượt Tuần 5](docs/week5_estop_30runs.png)
+![Hiệu năng Nav2 E2E 4 mốc Tuần 5](docs/week5_nav_e2e_performance.png)
+
+| Hạng mục đo kiểm Tuần 5 | Vòng 1 (17/11, tiền-`twist_mux` & Edge-TTS) | Vòng 2 (19/11, `twist_mux` & Local Piper) | Ghi chú |
+| :--- | :---: | :---: | :--- |
+| **Phanh khẩn cấp E-Stop (30 lượt)** | `26/30` (`86.67%`) | ✅ **`30/30` (`100.0%`)** | Riêng `nav2_interrupt` tăng `6/10` $\to$ **`10/10`**, trôi `0.00 ± 0.01 m` |
+| **IPC + ROS 2 Stop Ack RTT** | `41.97 ms` (P95 `50.58`) | **`45.29 ms`** (P95 `57.71`) | Mức trung bình `< 50 ms`; dừng vật lý `75.33 ms` sim |
+| **Điều hướng Nav2 E2E (4 mốc × 2 vòng)** | `8/8` (`100.0%`) | ✅ **`8/8` (`100.0%`)** | `Cmd→Motion 540.24 ms`, sai số đích `0.24 ± 0.05 m` |
+| **Voice Feedback TTS tới đích** | `7,206.85 ms` *(Edge timeout)* | ✅ **`357.11 ms` (`0.36 s`)** | **Nhanh hơn ~`20.2×` (`-95.0%`)** bằng Piper ONNX |
+| **Kiểm thử biên (`EC-01..EC-06`)** | `6/6` (`100%`) | ✅ **`6/6` (`100%`)** | Chặn RAG hỏi nhầm lệnh đi, từ chối ngoài map, hủy lộ trình |
+
+*(Chi tiết xem tại [Báo cáo Thực nghiệm Tuần 5](docs/week5_ros2_evaluation_report.md) và đo 30 lượt Piper cục bộ `live-piper` đạt TTFA trung bình **`0.18 s`** [giảm `57.66%` so với `0.50 s`] tại [Báo cáo Live Piper](docs/latency_validation_report_live_piper.md)).*
+
+### B. Tuần 4: Thẩm Định Lõi AI (Audio Streaming, Circuit Breaker, Segmentation)
+
+#### 1. Thẩm định định lượng độ trễ âm thanh qua 30 lần đo đạc lặp lại (Task 1)
+Hệ thống đã thực hiện 30 lần chạy trên mô hình phân tích tham số (`benchmark_latency.py --mode analytical`, hiệu chuẩn `seed=42` mô phỏng mạng Edge-TTS; hỗ trợ thêm `--mode live-piper` để đo trực tiếp `LocalTTSEngine` cục bộ) giữa phương pháp Tuần 2 (Sequential) và Tuần 3-4 (Sentence-Boundary Streaming TTS):
 
 ![So sánh độ trễ 30 lần chạy](docs/latency_comparison_30runs.png)
 ![Biểu đồ phân phối sai số](docs/latency_distribution_boxplot.png)
@@ -429,14 +477,14 @@ Hệ thống đã thực hiện 30 lần chạy benchmark độc lập giữa ph
 > - Giảm từ $4.50\text{ s} \to 1.00\text{ s}$ tương ứng với mức giảm: $\frac{4.50 - 1.00}{4.50} \times 100\% = \mathbf{77.78\% \approx 77.8\%}$.  
 > - Cả hai con số đều hoàn toàn chính xác theo các mốc đo thực nghiệm khác nhau. Chi tiết xem tại [Báo cáo Thẩm định Độ trễ](docs/latency_validation_report.md).
 
-### 2. Đánh giá cơ chế ngắt cứng Circuit Breaker trong 3 điều kiện mạng (Task 2)
+#### 2. Đánh giá cơ chế ngắt cứng Circuit Breaker trong 3 điều kiện mạng (Task 2)
 - **Điều kiện mạng bình thường**: Edge-TTS WebSocket phản hồi trong $0.35\text{s} \pm 0.05\text{s}$, Circuit Breaker đóng, âm thanh phát tức thời.
 - **Điều kiện mạng chậm / nghẽn**: Khi socket bị treo, Circuit Breaker kích hoạt timeout sau $4.5\text{s}$, thử lại 2 lần với backoff $0.3\text{s}$. Trần thời gian tối đa:
   $$T_{\text{max}} = 2 \times 4.5\text{s} + 0.3\text{s} = 9.30\text{s}$$
   *Triệt tiêu hoàn toàn sự cố treo luồng $60\text{ -- }80\text{s}$ từng xảy ra ở các tuần trước.*
 - **Điều kiện mất mạng hoàn toàn**: Kích hoạt bộ ngắt, phát âm báo hòa âm cục bộ `offline_fallback_chime.wav` (350ms, 24kHz PCM), giữ ứng dụng phản hồi mượt mà $100\%$. Chi tiết xem tại [Báo cáo Đánh giá Circuit Breaker](docs/circuit_breaker_evaluation_report.md).
 
-### 3. Đánh giá tách câu tiếng Việt với 20 câu hành chính phức tạp (Task 3)
+#### 3. Đánh giá tách câu tiếng Việt với 20 câu hành chính phức tạp (Task 3)
 Benchmark trên 20 câu văn chứa số tiền (`50.000 VNĐ`), tỷ giá (`25.450,50 đồng`), số thập phân (`1.5 ngày`), ngày tháng (`01/07/2024`), tên cơ quan (`UBND TP.HCM`, `CAND`) và số hiệu văn bản (`06/2023/TT-BCA`):
 - **Thuật toán cũ (Naive regex split `[.!?]`):** Gặp lỗi tại **12/20 câu (Tỷ lệ thất bại 60.0%)**, gây ngắt âm cụt lủn và biến dạng câu.
 - **Thuật toán mới (Regex Lookaround & Whitelist Preservation):** Vượt qua **20/20 câu (Chính xác 100.0%)**. Chi tiết xem tại [Báo cáo Benchmark Tách câu Tiếng Việt](docs/vietnamese_segmentation_benchmark_report.md).
@@ -450,20 +498,23 @@ Benchmark trên 20 câu văn chứa số tiền (`50.000 VNĐ`), tỷ giá (`25.
 | **Sprint 1** | Xây dựng Não bộ RAG (ChromaDB, Gemini Flash, Cosine Threshold 0.55). | ✅ Hoàn thành | 5/5 ca test PASS, trích dẫn chuẩn Điều/Khoản |
 | **Sprint 2** | Đôi tai STT Faster-Whisper CUDA, Khuôn miệng TTS, Hạ tầng ROS 2 WSL 2. | ✅ Hoàn thành | STT 0.3s, Teleop Gazebo + RViz2 thông suốt `/scan`, `/odom` |
 | **Sprint 3** | Thị giác máy tính YOLOv8n MOT Tracker, Web Fallback Tavily, Guardrail 4 tầng. | ✅ Hoàn thành | Guardrail <0.1ms, chào đúng 1 lần, HUD 960x720 |
-| **Sprint 4 (Hiện tại)** | **5 Yêu cầu GVHD Tuần 4**: 100 Unit Tests, 30-run benchmark, Circuit Breaker, 20 câu tiếng Việt, Streaming Demo, ROS 2 Nav2 IPC Spec. | ✅ **Hoàn thành 100%** | **100/100 tests PASS (2 expectedFailures)**, TTFA $1.35\text{s}$ |
-| **Sprint 5 (Kế tiếp)** | Quét bản đồ tĩnh `my_map.yaml` (SLAM Toolbox), tích hợp Nav2 Stack, hiện thực hóa IPC Bridge kết nối Python AI và ROS 2 C++/Python nodes. | 🔄 Sẵn sàng triển khai | Theo đặc tả [robot_ros2_system_integration_spec.md](docs/robot_ros2_system_integration_spec.md) |
-| **Sprint 6** | Tích hợp ByteTrack (Kalman Filter), Full-duplex Audio Barge-in, đóng gói triển khai phần cứng xe robot thực tế. | 📅 Kế hoạch tương lai | Thử nghiệm thực địa tại Bộ phận Một cửa |
+| **Sprint 4 (Tuần 4)** | **5 Yêu cầu GVHD Tuần 4**: 106 Unit Tests, 30-run benchmark, Circuit Breaker, 20 câu tiếng Việt, Streaming Demo, ROS 2 Nav2 IPC Spec. | ✅ **Hoàn thành 100%** | **106/106 tests PASS (2 expectedFailures)**, TTFA mô hình $1.35\text{s}$ |
+| **Sprint 5 (Tuần 5)** | Cầu nối IPC Windows $\leftrightarrow$ ROS 2 WSL 2, SLAM tự hành (`office_slam_map.yaml`), Nav2 Voice Feedback 4 mốc, **`twist_mux`** + `/estop_lock`, **Stateful Circuit Breaker** + **Token-to-Speech**, chuyển `.env` sang `TTS_ENGINE=local`, **Wave 1–4** & hiệu chuẩn ChromaDB Cosine `0.70` (`47` chunks). | ✅ **Hoàn thành 100%** | **`30/30` E-Stop** (`nav2_interrupt 10/10`), **`8/8` Nav2 E2E** (`Voice Feedback 0.36 s`), **`6/6` Edge Cases**, **`156/156` Unit Tests** (`22 suites`), `live-piper` TTFA `0.18 s` |
+| **Sprint 6** | Tích hợp ByteTrack (Kalman Filter), Full-duplex Audio Barge-in & AEC, đóng gói triển khai phần cứng xe robot thực tế. | 📅 Kế hoạch tương lai | Thử nghiệm thực địa tại Bộ phận Một cửa |
 
 ---
 
 ## 📚 Danh Mục Tài Liệu Kỹ Thuật Đi Kèm
 
-Toàn bộ báo cáo và tài liệu kỹ thuật chuẩn mực được lưu trữ tại thư mục [docs/](docs/):
-1. [Báo Cáo Thẩm Định Độ Trễ Âm Thanh (Task 1)](docs/latency_validation_report.md)
-2. [Báo Cáo Đánh Giá Cơ Chế Circuit Breaker (Task 2)](docs/circuit_breaker_evaluation_report.md)
-3. [Báo Cáo Đánh Giá Tách Câu Tiếng Việt Phức Tạp (Task 3)](docs/vietnamese_segmentation_benchmark_report.md)
-4. [Hướng Dẫn Minh Họa Luồng Streaming TTS (Task 4)](docs/streaming_tts_demonstration_guide.md)
-5. [Đặc Tả Giao Tiếp Tích Hợp Hệ Thống Robot ROS 2 (Task 5)](docs/robot_ros2_system_integration_spec.md)
+Toàn bộ báo cáo và tài liệu kỹ thuật trong kho mã nguồn được lưu trữ tại [docs/](docs/) và [ros2_config/README.md](ros2_config/README.md):
+1. [Báo Cáo Thực Nghiệm ROS 2 + Gazebo + `twist_mux` (Tuần 5)](docs/week5_ros2_evaluation_report.md)
+2. [Báo Cáo Thực Nghiệm 30 Lượt `live-piper` Cục Bộ (Tuần 5)](docs/latency_validation_report_live_piper.md)
+3. [Hướng Dẫn Vận Hành ROS 2, SLAM Toolbox & Nav2 (`ros2_config`)](ros2_config/README.md)
+4. [Báo Cáo Thẩm Định Độ Trễ Mô Hình Phân Tích (Tuần 4)](docs/latency_validation_report.md)
+5. [Báo Cáo Đánh Giá Cơ Chế Circuit Breaker (Tuần 4)](docs/circuit_breaker_evaluation_report.md)
+6. [Báo Cáo Đánh Giá Tách Câu Tiếng Việt Phức Tạp (Tuần 4)](docs/vietnamese_segmentation_benchmark_report.md)
+7. [Hướng Dẫn Minh Họa Luồng Streaming TTS (Tuần 4)](docs/streaming_tts_demonstration_guide.md)
+8. [Đặc Tả Giao Tiếp Tích Hợp Hệ Thống Robot ROS 2 (Tuần 4)](docs/robot_ros2_system_integration_spec.md)
 
 ---
 

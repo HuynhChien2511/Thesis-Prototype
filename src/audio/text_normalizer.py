@@ -37,7 +37,7 @@ ADMIN_ABBREVIATIONS = [
     (r"\bCSGT\b", "cảnh sát giao thông"),
     (r"\bTAND\b", "tòa án nhân dân"),
     (r"\bVKSND\b", "viện kiểm sát nhân dân"),
-    (r"\bTP\.HCM\b", "thành phố Hồ Chí Minh"),
+    (r"\bTP\.\s*HCM\b", "thành phố Hồ Chí Minh"),
     (r"\bQH15\b", "quốc hội khóa mười lăm"),
     (r"\bQH14\b", "quốc hội khóa mười bốn"),
     (r"\bQH13\b", "quốc hội khóa mười ba"),
@@ -58,6 +58,9 @@ def clean_markdown_for_speech(text: str) -> str:
         text,
         flags=re.IGNORECASE
     )
+    # Chuyển các liên kết markdown [tên](url) -> giữ lại tên trước khi xóa URL trơn
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+
     # Xóa khối danh sách nguồn URL ở cuối văn bản để loa không đọc URL thô
     text = re.sub(r"📚\s*NGUỒN TRA CỨU[\s\S]*$", "", text, flags=re.IGNORECASE)
     text = re.sub(r"https?://\S+", "", text)
@@ -68,13 +71,12 @@ def clean_markdown_for_speech(text: str) -> str:
     # Xóa các thẻ tiêu đề (#, ##, ###,...)
     text = re.sub(r"^\s*#{1,6}\s*", " ", text, flags=re.MULTILINE)
 
-    # Xóa định dạng in đậm / in nghiêng (**text**, *text*, _text_)
+    # Xóa định dạng in đậm / in nghiêng / gạch ngang / inline code (**text**, *text*, _text_, ~~text~~, `code`)
+    text = re.sub(r"~~([^~]+)~~", r"\1", text)
+    text = re.sub(r"`([^`]+)`", r"\1", text)
     text = re.sub(r"\*\*([^*]+)\*\*", r"\1", text)
     text = re.sub(r"\*([^*]+)\*", r"\1", text)
     text = re.sub(r"_([^_]+)_", r"\1", text)
-
-    # Xóa các liên kết markdown [tên](url) -> giữ lại tên
-    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
 
     # Xóa ký tự phân cách bảng Markdown (|)
     text = re.sub(r"\|", " ", text)
@@ -90,8 +92,8 @@ def clean_markdown_for_speech(text: str) -> str:
     # Xử lý ngày tháng định dạng dd/mm khi đi liền sau từ "ngày"
     text = re.sub(r"(?<=\bngày\s)(\d{1,2})/(\d{1,2})\b", r"\1 tháng \2", text, flags=re.IGNORECASE)
 
-    # 2. Xử lý số hiệu văn bản: ví dụ "123/2015" -> "123 năm 2015", "68/2020/QH14" -> "68 năm 2020 QH14"
-    text = re.sub(r"(\d+)/(\d{4})", r"\1 năm \2", text)
+    # 2. Xử lý số hiệu văn bản (năm 19xx/20xx, tránh biến tỉ lệ 1/1000 thành 1 năm 1000)
+    text = re.sub(r"(\d+)/((?:19|20)\d{2})\b", r"\1 năm \2", text)
     text = re.sub(r"(\d+)/(\d+)", r"\1 trên \2", text)
 
     # Chuyển đổi dấu xuyệt (/) giữa các từ thành dấu phẩy hoặc từ nối

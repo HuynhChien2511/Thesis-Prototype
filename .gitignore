@@ -53,6 +53,7 @@ scratch/
 *.swp
 *~
 .matplotlib/
+data/mpl_cache/
 
 # 7. TRÌNH SOẠN THẢO (IDE) & HỆ ĐIỀU HÀNH
 .vscode/
@@ -80,6 +81,7 @@ docs/presentation_script_*.md
 docs/SYSTEM_ARCHITECTURE_DESIGN.md
 docs/PROJECT_STATE_AND_ROADMAP.md
 docs/COMMAND_CHEAT_SHEET.md
+docs/PROJECT_INFO.md
 
 # 11. CÁC TỆP TEST CŨ RỜI RẠC Ở THƯ MỤC GỐC (Đã chuẩn hóa vào tests/)
 test_*.py

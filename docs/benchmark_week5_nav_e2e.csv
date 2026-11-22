@@ -1,0 +1,9 @@
+﻿run_id,lap,command_text,target_key,stt_ms,intent_parse_ms,ipc_dispatch_ms,cmd_to_first_motion_ms,voice_to_first_motion_ms,nav_state,nav_duration_wall_s,nav_duration_sim_s,goal_error_m,voice_feedback_tts_ms,failure_reason
+1,1,Dẫn tôi tới bàn hướng dẫn.,ban_huong_dan,3064.55,0.043,0.359,343.87,3408.42,succeeded,63.44,12.62,0.292,473.92,
+2,1,Qua phòng một cửa.,phong_mot_cua,981.06,0.038,0.48,587.37,1568.43,succeeded,86.86,17.16,0.267,387.17,
+3,1,Đến phòng công chứng,phong_cong_chung,833.37,0.02,0.488,527.22,1360.59,succeeded,72.16,13.94,0.14,278.87,
+4,1,Về trạm sạc pin,tram_sac_pin,861.29,0.037,0.637,680.82,1542.11,succeeded,56.97,11.08,0.238,268.3,
+5,2,Dẫn tôi tới bàn hướng dẫn.,ban_huong_dan,1047.74,0.039,0.284,604.76,1652.5,succeeded,67.51,12.96,0.298,324.75,
+6,2,Qua phòng một cửa.,phong_mot_cua,1015.76,0.039,1.031,385.23,1400.99,succeeded,92.78,16.94,0.245,346.46,
+7,2,Đến phòng công chứng,phong_cong_chung,939.49,0.039,0.354,495.21,1434.7,succeeded,72.97,14.04,0.203,313.73,
+8,2,Về trạm sạc pin,tram_sac_pin,975.21,0.038,0.498,697.4,1672.61,succeeded,57.04,11.16,0.252,463.67,
