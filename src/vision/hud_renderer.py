@@ -27,6 +27,7 @@ class DevHUDVisualizer:
         self.height = target_height
         self._init_fonts()
         self.animation_step = 0
+        self._synthetic_base_canvas = self._build_synthetic_base()
 
     def _init_fonts(self):
         """Khởi tạo font chữ tiếng Việt từ hệ thống Windows."""
@@ -58,39 +59,36 @@ class DevHUDVisualizer:
             self.font_small = self.font_header
             self.font_sub = self.font_header
 
-    def _generate_synthetic_frame(self) -> np.ndarray:
-        """Tạo khung hình giả lập thẩm mỹ khi camera không mở được (ví dụ do Google Meet đang chiếm)."""
-        self.animation_step += 1
-        canvas = np.zeros((self.height, self.width, 3), dtype=np.uint8)
-        
-        # Nền gradient xanh đen vũ trụ / robotics
-        for y in range(self.height):
-            ratio = y / self.height
-            b = int(24 + 18 * ratio)
-            g = int(28 + 14 * ratio)
-            r = int(36 + 10 * ratio)
-            canvas[y, :] = (b, g, r)
+    def _build_synthetic_base(self) -> np.ndarray:
+        """Dựng sẵn nền gradient vector hóa và lưới tọa độ 1 lần để giảm tải CPU mỗi khung hình."""
+        y_ratio = np.linspace(0.0, 1.0, self.height, dtype=np.float32)[:, None]
+        canvas = np.empty((self.height, self.width, 3), dtype=np.uint8)
+        canvas[:, :, 0] = (24.0 + 18.0 * y_ratio).astype(np.uint8)
+        canvas[:, :, 1] = (28.0 + 14.0 * y_ratio).astype(np.uint8)
+        canvas[:, :, 2] = (36.0 + 10.0 * y_ratio).astype(np.uint8)
 
-        # Lưới tọa độ HUD
         grid_size = 60
         for x in range(0, self.width, grid_size):
             cv2.line(canvas, (x, 0), (x, self.height), (45, 55, 70), 1)
         for y in range(0, self.height, grid_size):
             cv2.line(canvas, (0, y), (self.width, y), (45, 55, 70), 1)
 
-        # Vòng radar quét nhẹ ở giữa
+        center_x, center_y = self.width // 2, self.height // 2 - 20
+        notice_bg = canvas.copy()
+        cv2.rectangle(notice_bg, (center_x - 300, center_y - 30), (center_x + 300, center_y + 30), (20, 30, 45), -1)
+        cv2.addWeighted(notice_bg, 0.8, canvas, 0.2, 0, canvas)
+        cv2.rectangle(canvas, (center_x - 300, center_y - 30), (center_x + 300, center_y + 30), (0, 180, 255), 1)
+        return canvas
+
+    def _generate_synthetic_frame(self) -> np.ndarray:
+        """Tạo khung hình giả lập thẩm mỹ khi camera không mở được (dùng bản nền cache + radar động)."""
+        self.animation_step += 1
+        canvas = self._synthetic_base_canvas.copy()
         center_x, center_y = self.width // 2, self.height // 2 - 20
         radius = int(140 + 10 * np.sin(self.animation_step * 0.08))
         cv2.circle(canvas, (center_x, center_y), radius, (0, 180, 220), 1)
         cv2.circle(canvas, (center_x, center_y), 4, (0, 255, 255), -1)
         cv2.circle(canvas, (center_x, center_y), 70, (0, 120, 160), 1)
-
-        # Thông báo camera ảo
-        notice_bg = canvas.copy()
-        cv2.rectangle(notice_bg, (center_x - 300, center_y - 30), (center_x + 300, center_y + 30), (20, 30, 45), -1)
-        cv2.addWeighted(notice_bg, 0.8, canvas, 0.2, 0, canvas)
-        cv2.rectangle(canvas, (center_x - 300, center_y - 30), (center_x + 300, center_y + 30), (0, 180, 255), 1)
-
         return canvas
 
     def render(
@@ -102,8 +100,21 @@ class DevHUDVisualizer:
         """
         Kết xuất toàn bộ giao diện Dev HUD lên khung hình.
         """
-        is_synthetic = (frame is None)
-        
+        is_synthetic = (
+            frame is None
+            or not isinstance(frame, np.ndarray)
+            or frame.size == 0
+            or frame.ndim < 2
+        )
+
+        if not is_synthetic:
+            if frame.ndim == 2:
+                frame = cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
+            elif frame.shape[2] == 4:
+                frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
+            elif frame.shape[2] != 3:
+                is_synthetic = True
+
         if is_synthetic:
             canvas = self._generate_synthetic_frame()
             orig_w, orig_h = 640, 480
@@ -210,6 +221,7 @@ class DevHUDVisualizer:
             "AWAITING_CLARIFICATION": ("HỎI LÀM RÕ Ý ĐỊNH", (255, 120, 220)),
             "WEB_SEARCH": ("TRA CỨU INTERNET...", (220, 100, 240)),
             "SPEAKING": ("ĐANG PHÁT ÂM TTS...", (0, 230, 160)),
+            "BARGE_IN_INTERRUPTED": ("ĐÃ NGẮT BỞI CÔNG DÂN", (255, 110, 80)),
             "PROACTIVE_GREETING": ("CHỦ ĐỘNG CHÀO ĐÓN...", (255, 140, 20)),
         }
         status_text, status_col = status_map.get(status_key, (status_key, (200, 200, 200)))
@@ -300,7 +312,8 @@ class DevHUDVisualizer:
         # -------------------------------------------------------------
         # 4. THANH PHỤ ĐỀ ĐỐI THOẠI THỜI GIAN THỰC (BOTTOM SUBTITLES)
         # -------------------------------------------------------------
-        sub_h = 120
+        last_suggestion = str(telemetry.get("last_suggestion") or "").strip()
+        sub_h = 142 if last_suggestion else 120
         sub_x1 = 16
         sub_y1 = self.height - sub_h - 14
         sub_x2 = self.width - 16
@@ -329,9 +342,13 @@ class DevHUDVisualizer:
         if ans_line2:
             draw.text((sub_x1 + 104, sub_y1 + 58), ans_line2, font=self.font_body, fill=(225, 240, 255))
 
+        if last_suggestion:
+            sug_disp = last_suggestion if len(last_suggestion) <= 88 else (last_suggestion[:85] + "...")
+            draw.text((sub_x1 + 16, sub_y1 + 84), f"💡 GỢI Ý:   {sug_disp}", font=self.font_small, fill=(110, 235, 190))
+
         # Dòng hướng dẫn phím tắt ở đáy
-        hint_text = "Phím tắt: [Space] Bắt đầu/Dừng Mic  |  [1-6] Demo mẫu  |  [L] Bật Lễ tân  |  [P] Tạm dừng chào  |  [Q] Thoát"
-        draw.text((sub_x1 + 16, sub_y1 + 92), hint_text, font=self.font_small, fill=(120, 160, 200))
+        hint_text = "Phím tắt: [Space] Thu âm / Ngắt loa  |  [1-6] Demo mẫu  |  [L] Bật Lễ tân  |  [P] Tạm dừng chào  |  [Q] Thoát"
+        draw.text((sub_x1 + 16, sub_y2 - 26), hint_text, font=self.font_small, fill=(120, 160, 200))
 
         # Nếu là synthetic frame, vẽ thêm nhãn thông báo thân thiện
         if is_synthetic:

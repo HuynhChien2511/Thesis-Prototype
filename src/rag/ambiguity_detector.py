@@ -92,8 +92,15 @@ AMBIGUOUS_PATTERNS = [
 class AmbiguityDetector:
     """Bộ phát hiện mơ hồ và điều phối câu hỏi làm rõ."""
 
-    def __init__(self, vector_store: Optional[Any] = None):
+    def __init__(self, vector_store: Optional[Any] = None, similarity_threshold: Optional[float] = None):
         self.vector_store = vector_store
+        if similarity_threshold is None:
+            try:
+                from src.config import SIMILARITY_THRESHOLD
+                similarity_threshold = SIMILARITY_THRESHOLD
+            except Exception:
+                similarity_threshold = 0.70
+        self.similarity_threshold = float(similarity_threshold)
 
     def extract_procedure_entity(self, text: str) -> Optional[str]:
         """Trích xuất thực thể thủ tục cụ thể nếu có trong câu hỏi."""
@@ -159,7 +166,8 @@ class AmbiguityDetector:
         self,
         query: str,
         docs_with_scores: List[Tuple[Any, float]],
-        session: Optional[DialogueSession] = None
+        session: Optional[DialogueSession] = None,
+        threshold: Optional[float] = None,
     ) -> AmbiguityResult:
         """
         Lớp 2 (Phân tích Độ phân tán Vector - Vector Entropy Check):
@@ -183,9 +191,10 @@ class AmbiguityDetector:
                 sources.append(src)
             scores.append(score)
 
-        # Nếu top 2-3 tài liệu thuộc >= 2 tệp luật khác nhau và điểm nằm trong vùng lưỡng lự [0.35, 0.55)
+        # Nếu top 2-3 tài liệu thuộc >= 2 tệp luật khác nhau và điểm nằm trong vùng lưỡng lự [0.35, similarity_threshold)
         # (dưới 0.35 là câu hỏi OOD như thời tiết/visa -> nhường cho Web Search Fallback)
-        if len(sources) >= 2 and 0.35 <= scores[0] < 0.55:
+        upper_threshold = float(self.similarity_threshold if threshold is None else threshold)
+        if len(sources) >= 2 and 0.35 <= scores[0] < upper_threshold:
             score_diff = abs(scores[0] - scores[1])
             # Điểm số xấp xỉ nhau (chênh lệch < 0.08) -> Bằng chứng toán học câu hỏi bị phân tán ngữ nghĩa
             if score_diff < 0.08:

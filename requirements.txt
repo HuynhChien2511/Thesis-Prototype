@@ -2,9 +2,10 @@
 langchain>=0.2.0
 langchain-community>=0.2.0
 langchain-core>=0.2.0
+langchain-text-splitters>=0.2.0
 langchain-openai>=0.1.0
 langchain-google-genai>=2.0.0
-google-generativeai>=0.8.0
+google-genai>=0.1.0
 langchain-chroma>=0.1.0
 chromadb>=0.5.0
 pypdf>=4.0.0
@@ -17,7 +18,6 @@ pydantic>=2.0.0
 pydantic-settings>=2.0.0
 
 # Audio & Speech-to-Text (STT)
-pyaudio>=0.2.14
 sounddevice>=0.4.6
 numpy>=1.24.0
 faster-whisper>=1.0.0
@@ -34,7 +34,6 @@ pyyaml>=6.0
 # Computer Vision & Object Detection (Stage 5)
 opencv-python>=4.8.0
 ultralytics>=8.2.0
-google-genai>=0.1.0
 
 # Data Analysis & Benchmark Visualization
 matplotlib>=3.8.0

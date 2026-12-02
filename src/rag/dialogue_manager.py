@@ -5,10 +5,13 @@ Thiết kế Kiến trúc 2 Tầng:
   - Tầng 2 (Sliding-window Buffer): Lưu 3-5 lượt đối đáp gần nhất để giải quyết đại từ nối tiếp.
 Tự động dọn dẹp ngữ cảnh (Session Auto-Flush) khi camera phát hiện người đó rời đi.
 """
+import json
+import sqlite3
 import time
 import threading
-from typing import Dict, List, Optional, Any
-from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Dict, List, Optional, Any, Union
+from dataclasses import dataclass, field, asdict
 
 
 class SessionState:
@@ -24,6 +27,8 @@ class SessionSlots:
     target_citizen: Optional[str] = None      # Ví dụ: "Trẻ em dưới 14 tuổi", "Người lớn"
     action_type: Optional[str] = None         # Ví dụ: "Cấp mới lần đầu", "Cấp đổi", "Cấp lại"
     custom_attributes: Dict[str, Any] = field(default_factory=dict)
+    asked_facets: List[str] = field(default_factory=list)
+    suggested_facets: List[str] = field(default_factory=list)
 
     def is_empty(self) -> bool:
         return not (self.procedure_name or self.target_citizen or self.action_type or self.custom_attributes)
@@ -93,7 +98,6 @@ class SessionSlots:
             "can cuoc": "căn cước",
             "dang ky ket hon": "đăng ký kết hôn",
             "ket hon": "đăng ký kết hôn",
-            "khai sinh": "đăng ký khai sinh",
             "khai tu": "đăng ký khai tử",
             "tam tru": "đăng ký tạm trú",
             "thuong tru": "đăng ký thường trú",
@@ -101,7 +105,6 @@ class SessionSlots:
             "so do": "sang tên sổ đỏ",
             "dat dai": "thủ tục đất đai",
             "chung thuc": "chứng thực bản sao",
-            "sao y": "chứng thực bản sao",
             "cong chung": "chứng thực bản sao",
             "tinh trang hon nhan": "xác nhận tình trạng hôn nhân",
             "doc than": "xác nhận tình trạng hôn nhân",
@@ -116,6 +119,8 @@ class SessionSlots:
                         self.target_citizen = None
                         self.action_type = None
                         self.custom_attributes.clear()
+                        self.asked_facets.clear()
+                        self.suggested_facets.clear()
                         self.procedure_name = proc
                 else:
                     self.procedure_name = proc
@@ -147,6 +152,26 @@ class SessionSlots:
             if kw in q:
                 self.action_type = act
                 break
+
+    def record_facets(self, query: str, answer: str = "") -> List[str]:
+        """Nhận diện các khía cạnh đã hỏi/đã trả lời trong lượt hội thoại (hỗ trợ gợi ý chủ động DST)."""
+        q_low = (query or "").lower()
+        combined = f"{q_low} {(answer or '').lower()}"
+        facet_keywords = {
+            "documents": ("hồ sơ", "giấy tờ", "thành phần", "chuẩn bị", "mang theo", "cần gì", "những gì"),
+            "fee": ("lệ phí", "chi phí", "bao nhiêu tiền", "mức thu", "mất tiền", "miễn phí", "đóng tiền", "phí"),
+            "processing_time": ("bao lâu", "mấy ngày", "thời hạn", "thời gian trả", "khi nào nhận", "mất mấy"),
+            "location": ("ở đâu", "chỗ nào", "nộp ở", "địa điểm", "cơ quan nào", "quầy nào", "bộ phận"),
+            "navigation": ("dẫn tôi", "đưa tôi", "dẫn tới", "qua phòng", "tới bàn", "đến phòng"),
+        }
+        newly_seen: List[str] = []
+        for facet, kws in facet_keywords.items():
+            # Khía cạnh từ câu hỏi người dân luôn ghi nhận; câu trả lời chỉ ghi nhận nếu đủ rõ
+            if any(kw in q_low for kw in kws) or (facet != "navigation" and any(kw in combined for kw in kws[:3])):
+                if facet not in self.asked_facets:
+                    self.asked_facets.append(facet)
+                    newly_seen.append(facet)
+        return newly_seen
 
     def format_pinned_context(self) -> str:
         """Xuất thông tin đã ghim thành đoạn tóm tắt súc tích cho LLM."""
@@ -188,6 +213,7 @@ class DialogueSession:
         
         # Tầng 2: Cửa sổ trượt các lượt đối đáp gần nhất
         self.turns: List[DialogueTurn] = []
+        self._turn_counter: int = 0
         
         # Trạng thái hội thoại: "NORMAL" hoặc "AWAITING_CLARIFICATION"
         self.state: str = SessionState.NORMAL
@@ -214,9 +240,10 @@ class DialogueSession:
             assistant_response = answer
 
         self.last_active_at = time.time()
-        turn_id = len(self.turns) + 1
+        max_existing = max((t.turn_id for t in self.turns), default=0)
+        self._turn_counter = max(self._turn_counter, max_existing) + 1
         turn = DialogueTurn(
-            turn_id=turn_id,
+            turn_id=self._turn_counter,
             user_query=user_query.strip(),
             assistant_response=assistant_response.strip(),
             source_type=source_type
@@ -234,7 +261,17 @@ class DialogueSession:
         """Cập nhật các thực thể cốt lõi ở Tầng 1."""
         self.last_active_at = time.time()
         if procedure_name:
-            self.slots.procedure_name = procedure_name.strip()
+            new_proc = procedure_name.strip()
+            if self.slots.procedure_name and (
+                SessionSlots._canonical_procedure_group(new_proc)
+                != SessionSlots._canonical_procedure_group(self.slots.procedure_name)
+            ):
+                self.slots.target_citizen = None
+                self.slots.action_type = None
+                self.slots.custom_attributes.clear()
+                self.slots.asked_facets.clear()
+                self.slots.suggested_facets.clear()
+            self.slots.procedure_name = new_proc
         if target_citizen:
             self.slots.target_citizen = target_citizen.strip()
         if action_type:
@@ -316,16 +353,255 @@ class DialogueSessionManager:
     - Tự động xóa phiên khi người dùng rời đi (Track ID biến mất)
     """
 
-    def __init__(self, max_history_turns: int = 4, session_timeout_sec: float = 120.0, max_window_turns: Optional[int] = None):
+    def __init__(
+        self,
+        max_history_turns: int = 4,
+        session_timeout_sec: float = 120.0,
+        max_window_turns: Optional[int] = None,
+        db_path: Optional[Union[str, Path]] = None,
+    ):
         if max_window_turns is not None:
             max_history_turns = max_window_turns
         self.max_history_turns = max_history_turns
         self.session_timeout_sec = session_timeout_sec
         self._lock = threading.RLock()
         self.sessions: Dict[int, DialogueSession] = {}
+        self.db_path = str(db_path) if db_path is not None else None
+        self._conn: Optional[sqlite3.Connection] = None
+
         # Phiên mặc định cho Text Mode hoặc khi không bật Camera
         self.default_session = DialogueSession(track_id=0, max_history_turns=max_history_turns)
         self.sessions[0] = self.default_session
+
+        if self.db_path is not None:
+            self._open_sqlite_with_recovery()
+
+    def _open_sqlite_with_recovery(self) -> None:
+        """Khởi tạo SQLite store; tự động cô lập DB hỏng hoặc hạ về RAM nếu DB không mở được."""
+        try:
+            self._init_sqlite_store()
+            self._load_sessions_from_db()
+            return
+        except sqlite3.Error as exc:
+            print(f"[⚠️ SQLITE SESSION] Lỗi khởi tạo SQLite '{self.db_path}': {exc}")
+            self.close()
+            if (
+                isinstance(exc, sqlite3.DatabaseError)
+                and not isinstance(exc, sqlite3.OperationalError)
+                and self.db_path
+                and self.db_path != ":memory:"
+            ):
+                db_file = Path(self.db_path)
+                if db_file.exists():
+                    corrupt_backup = db_file.with_name(f"{db_file.name}.corrupt.{int(time.time())}")
+                    try:
+                        db_file.replace(corrupt_backup)
+                        print(f"[*] Đã cách ly DB lỗi sang '{corrupt_backup.name}' và tạo lại DB mới.")
+                        self._init_sqlite_store()
+                        self._load_sessions_from_db()
+                        return
+                    except Exception as rec_exc:
+                        print(f"[⚠️ SQLITE SESSION] Không thể khôi phục SQLite ({rec_exc}).")
+                        self.close()
+            print("[⚠️ SQLITE SESSION] Chuyển sang bộ nhớ phiên tạm (RAM-only) để hệ thống vẫn hoạt động.")
+            self._conn = None
+
+    def _init_sqlite_store(self) -> None:
+        """Khởi tạo bảng SQLite lưu bền vững phiên đối thoại (Điểm nghẽn 7)."""
+        if self.db_path != ":memory:":
+            Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(self.db_path, timeout=5.0, check_same_thread=False)
+        if self.db_path != ":memory:":
+            try:
+                self._conn.execute("PRAGMA journal_mode=WAL")
+            except sqlite3.Error as exc:
+                print(f"[!] SQLite WAL mode warning ({self.db_path}): {exc}")
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS dialogue_sessions (
+                track_id INTEGER PRIMARY KEY,
+                created_at REAL NOT NULL,
+                last_active_at REAL NOT NULL,
+                slots_json TEXT NOT NULL,
+                turns_json TEXT NOT NULL,
+                state TEXT NOT NULL,
+                pending_raw_query TEXT,
+                pending_missing_slot TEXT,
+                pending_clarification_json TEXT
+            )
+            """
+        )
+        self._conn.commit()
+
+    def _load_sessions_from_db(self) -> None:
+        if self._conn is None:
+            return
+        now = time.time()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT track_id, created_at, last_active_at, slots_json, turns_json, "
+                "state, pending_raw_query, pending_missing_slot, pending_clarification_json "
+                "FROM dialogue_sessions"
+            ).fetchall()
+            expired_ids: List[int] = []
+            for row in rows:
+                tid, created_at, last_active_at, slots_json, turns_json, state, raw_q, miss_s, clarif_json = row
+                if now - float(last_active_at) > self.session_timeout_sec:
+                    expired_ids.append(int(tid))
+                    continue
+                sess = DialogueSession(track_id=int(tid), max_history_turns=self.max_history_turns)
+                sess.created_at = float(created_at)
+                sess.last_active_at = float(last_active_at)
+                try:
+                    slots_d = json.loads(slots_json) if slots_json else {}
+                    turns_list = json.loads(turns_json) if turns_json else []
+                    pending_clarif = json.loads(clarif_json) if clarif_json else None
+                except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                    print(f"[⚠️ SQLITE SESSION] Bỏ qua bản ghi track_id={tid} do JSON lỗi định dạng: {exc}")
+                    continue
+                sess.slots = SessionSlots(
+                    procedure_name=slots_d.get("procedure_name"),
+                    target_citizen=slots_d.get("target_citizen"),
+                    action_type=slots_d.get("action_type"),
+                    custom_attributes=dict(slots_d.get("custom_attributes") or {}),
+                    asked_facets=list(slots_d.get("asked_facets") or []),
+                    suggested_facets=list(slots_d.get("suggested_facets") or []),
+                )
+                sess.turns = [
+                    DialogueTurn(
+                        turn_id=int(t.get("turn_id", idx + 1)),
+                        user_query=str(t.get("user_query", "")),
+                        assistant_response=str(t.get("assistant_response", "")),
+                        timestamp=float(t.get("timestamp", last_active_at)),
+                        source_type=str(t.get("source_type", "rag")),
+                    )
+                    for idx, t in enumerate(turns_list[-self.max_history_turns:])
+                ]
+                sess._turn_counter = max((t.turn_id for t in sess.turns), default=0)
+                sess.state = str(state or SessionState.NORMAL)
+                sess.pending_raw_query = raw_q
+                sess.pending_missing_slot = miss_s
+                sess.pending_clarification = pending_clarif
+                self.sessions[int(tid)] = sess
+                if int(tid) == 0:
+                    self.default_session = sess
+            if expired_ids:
+                self._conn.executemany("DELETE FROM dialogue_sessions WHERE track_id = ?", [(i,) for i in expired_ids])
+                self._conn.commit()
+
+    def save_session(self, session: DialogueSession) -> None:
+        """Lưu bền vững trạng thái hiện tại của một phiên đối thoại vào SQLite."""
+        if self._conn is None or session is None:
+            return
+        with self._lock:
+            tid = int(session.track_id or 0)
+            slots_json = json.dumps(asdict(session.slots), ensure_ascii=False)
+            turns_json = json.dumps([asdict(t) for t in session.turns], ensure_ascii=False)
+            clarif_json = (
+                json.dumps(session.pending_clarification, ensure_ascii=False)
+                if session.pending_clarification is not None
+                else None
+            )
+            self._conn.execute(
+                """
+                INSERT INTO dialogue_sessions (
+                    track_id, created_at, last_active_at, slots_json, turns_json,
+                    state, pending_raw_query, pending_missing_slot, pending_clarification_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(track_id) DO UPDATE SET
+                    created_at=excluded.created_at,
+                    last_active_at=excluded.last_active_at,
+                    slots_json=excluded.slots_json,
+                    turns_json=excluded.turns_json,
+                    state=excluded.state,
+                    pending_raw_query=excluded.pending_raw_query,
+                    pending_missing_slot=excluded.pending_missing_slot,
+                    pending_clarification_json=excluded.pending_clarification_json
+                """,
+                (
+                    tid,
+                    float(session.created_at),
+                    float(session.last_active_at),
+                    slots_json,
+                    turns_json,
+                    str(session.state),
+                    session.pending_raw_query,
+                    session.pending_missing_slot,
+                    clarif_json,
+                ),
+            )
+            self._conn.commit()
+
+    def _delete_session_from_db(self, track_id: int) -> None:
+        if self._conn is None:
+            return
+        self._conn.execute("DELETE FROM dialogue_sessions WHERE track_id = ?", (int(track_id),))
+        self._conn.commit()
+
+    def close(self) -> None:
+        """Đóng kết nối SQLite an toàn khi tắt hệ thống."""
+        with self._lock:
+            if self._conn is not None:
+                try:
+                    self._conn.close()
+                except sqlite3.Error as exc:
+                    print(f"[!] Lỗi đóng kết nối SQLite session store: {exc}")
+                self._conn = None
+
+    @staticmethod
+    def _counter_for_procedure(proc_group: str) -> str:
+        if proc_group in ("chung_thuc", "dat_dai"):
+            return "Phòng Công chứng"
+        return "Phòng Một cửa"
+
+    def suggest_next_questions(
+        self,
+        session: DialogueSession,
+        last_question: str = "",
+        answer: str = "",
+        source_type: str = "local",
+        max_suggestions: int = 1,
+        ros_enabled: bool = True,
+    ) -> List[str]:
+        """
+        Gợi ý câu hỏi tiếp theo chủ động dựa trên Dialogue State Tracking (0ms latency, 0% ảo giác).
+        Chỉ gợi ý khi đã trả lời hợp lệ câu hỏi thủ tục và còn khía cạnh chưa hỏi.
+        """
+        if max_suggestions <= 0 or session is None:
+            return []
+        if source_type not in ("local", "rag", "hybrid", "web"):
+            return []
+
+        session.slots.record_facets(last_question, answer)
+        proc = session.slots.procedure_name
+        if not proc:
+            return []
+
+        proc_group = SessionSlots._canonical_procedure_group(proc)
+        counter_name = self._counter_for_procedure(proc_group)
+        asked = set(session.slots.asked_facets)
+        already_suggested = set(session.slots.suggested_facets)
+
+        templates = [
+            ("fee", f"Quý khách có muốn biết thêm về mức lệ phí của thủ tục {proc} không ạ?"),
+            ("processing_time", f"Quý khách có muốn em thông tin thời hạn giải quyết {proc} không ạ?"),
+            ("documents", f"Quý khách có cần xem lại danh sách giấy tờ cần chuẩn bị cho {proc} không ạ?"),
+            ("location", f"Quý khách có muốn hỏi nơi nộp hồ sơ {proc} không ạ?"),
+        ]
+        if ros_enabled:
+            templates.append(
+                ("navigation", f"Quý khách có muốn em dẫn đường tới {counter_name} để làm thủ tục ngay không ạ?")
+            )
+
+        suggestions: List[str] = []
+        for facet, prompt_text in templates:
+            if facet in asked or facet in already_suggested:
+                continue
+            suggestions.append(prompt_text)
+            session.slots.suggested_facets.append(facet)
+            if len(suggestions) >= max_suggestions:
+                break
+        return suggestions
 
     def get_session(self, track_id: Optional[int] = None) -> DialogueSession:
         """Lấy phiên tương ứng với Track ID; nếu chưa có thì tạo mới."""
@@ -363,6 +639,7 @@ class DialogueSessionManager:
                         sess.pending_raw_query = None
                         sess.pending_missing_slot = None
                         sess.pending_clarification = None
+                        self._delete_session_from_db(0)
                     continue
 
                 # Nếu Track ID này đã hoàn toàn biến mất khỏi danh sách camera
@@ -374,6 +651,7 @@ class DialogueSessionManager:
 
             for tid in tracks_to_delete:
                 del self.sessions[tid]
+                self._delete_session_from_db(tid)
         return tracks_to_delete
 
     def reset_all(self):
@@ -382,3 +660,6 @@ class DialogueSessionManager:
             self.sessions.clear()
             self.default_session = DialogueSession(track_id=0, max_history_turns=self.max_history_turns)
             self.sessions[0] = self.default_session
+            if self._conn is not None:
+                self._conn.execute("DELETE FROM dialogue_sessions")
+                self._conn.commit()

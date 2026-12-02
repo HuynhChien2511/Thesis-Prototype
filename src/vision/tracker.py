@@ -34,7 +34,7 @@ def compute_iou(box1: List[float], box2: List[float]) -> float:
 
 @dataclass
 class TrackedPerson:
-    """Thông tin một người đang được theo dõi."""
+    """Thông tin một người đang được theo dõi (kèm trạng thái vận tốc Kalman 2D)."""
     track_id: int
     bbox: List[float]               # [x1, y1, x2, y2]
     area_ratio: float               # Tỷ lệ diện tích so với khung hình
@@ -42,6 +42,12 @@ class TrackedPerson:
     last_seen_time: float
     missing_frames: int = 0
     is_greeted: bool = False
+    _vx: float = 0.0                # Vận tốc tâm X (px/s) ước lượng bởi bộ lọc Kalman 2D
+    _vy: float = 0.0                # Vận tốc tâm Y (px/s)
+    _kf_updates: int = 0            # Số lần cập nhật vị trí (tránh ngoại suy khi mới thấy 1 frame)
+    _pred_bbox: Optional[List[float]] = None
+    _last_obs_cx: Optional[float] = None
+    _last_obs_cy: Optional[float] = None
 
 
 class PersonTracker:
@@ -125,41 +131,97 @@ class PersonTracker:
             if abs(delta_x) >= 1.0:
                 for track in self.active_tracks.values():
                     track.bbox = self._compensate_bbox_for_rotation(track.bbox, delta_x, frame_width)
+                    if track._last_obs_cx is not None:
+                        track._last_obs_cx = max(0.0, min(float(frame_width), track._last_obs_cx + delta_x))
+
+            # Bước dự đoán Kalman 2D (Constant-Velocity) trước khi ghép cặp IoU
+            eff_dt = dt if dt >= 0.015 else (1.0 / 30.0)
+            for track in self.active_tracks.values():
+                if track._kf_updates >= 2 and (abs(track._vx) >= 1.0 or abs(track._vy) >= 1.0):
+                    tx1, ty1, tx2, ty2 = track.bbox
+                    tw = tx2 - tx1
+                    th = ty2 - ty1
+                    shift_x = track._vx * eff_dt
+                    shift_y = track._vy * eff_dt
+                    nx1 = tx1 + shift_x
+                    ny1 = ty1 + shift_y
+                    track._pred_bbox = [nx1, ny1, nx1 + tw, ny1 + th]
+                else:
+                    track._pred_bbox = list(track.bbox)
             
             # Nếu không có người nào trong khung hình hiện tại
             if not detected_persons:
                 for t in list(self.active_tracks.values()):
                     t.missing_frames += 1
+                    if t._kf_updates >= 2 and t._pred_bbox is not None and t.missing_frames <= 3:
+                        # Giữ ước lượng vị trí trượt mượt trong lúc mất dấu ngắn, giảm dần vận tốc
+                        t.bbox = t._pred_bbox
+                        t._vx *= 0.85
+                        t._vy *= 0.85
                     if t.missing_frames > self.max_missing_frames:
                         # Người đã rời khỏi khung hình
                         del self.active_tracks[t.track_id]
                 self._cleanup_history(now)
                 return [t for t in self.active_tracks.values() if t.missing_frames <= 2]
 
-            # Ma trận IoU giữa các Track đang có và các BBox mới phát hiện
+            # Ma trận IoU (kết hợp bbox thực và bbox dự đoán Kalman) giữa các Track và Detection
             active_ids = list(self.active_tracks.keys())
             matched_tracks = set()
             matched_detections = set()
 
             if active_ids:
-                # Tìm cặp ghép đôi có IoU lớn nhất
                 iou_matches = []
                 for d_idx, det in enumerate(detected_persons):
+                    d_box = det["bbox"]
+                    d_cx = 0.5 * (d_box[0] + d_box[2])
+                    d_cy = 0.5 * (d_box[1] + d_box[3])
+                    d_w = max(1.0, d_box[2] - d_box[0])
+                    d_h = max(1.0, d_box[3] - d_box[1])
                     for t_id in active_ids:
-                        iou = compute_iou(det["bbox"], self.active_tracks[t_id].bbox)
-                        if iou >= self.iou_threshold:
-                            iou_matches.append((iou, d_idx, t_id))
+                        trk = self.active_tracks[t_id]
+                        p_box = trk._pred_bbox if trk._pred_bbox is not None else trk.bbox
+                        iou_raw = compute_iou(d_box, trk.bbox)
+                        iou_pred = compute_iou(d_box, p_box)
+                        best_iou = max(iou_raw, iou_pred)
+                        if best_iou < self.iou_threshold and trk._kf_updates >= 2 and (abs(trk._vx) > 20.0 or abs(trk._vy) > 20.0):
+                            # Cổng dự phòng theo khoảng cách chuẩn hóa tới tâm dự đoán Kalman khi người quét ngang cực nhanh
+                            p_cx = 0.5 * (p_box[0] + p_box[2])
+                            p_cy = 0.5 * (p_box[1] + p_box[3])
+                            p_w = max(1.0, p_box[2] - p_box[0])
+                            p_h = max(1.0, p_box[3] - p_box[1])
+                            norm_dist = (((d_cx - p_cx) / max(d_w, p_w)) ** 2 + ((d_cy - p_cy) / max(d_h, p_h)) ** 2) ** 0.5
+                            size_ratio = (d_w * d_h) / max(1.0, p_w * p_h)
+                            if norm_dist <= 0.65 and 0.4 <= size_ratio <= 2.5:
+                                best_iou = max(best_iou, self.iou_threshold + (0.65 - norm_dist) * 0.15)
+                        if best_iou >= self.iou_threshold:
+                            iou_matches.append((best_iou, d_idx, t_id))
 
-                # Sắp xếp IoU giảm dần (ưu tiên ghép cặp khớp nhất)
+                # Sắp xếp điểm khớp giảm dần (ưu tiên ghép cặp khớp nhất)
                 iou_matches.sort(key=lambda x: x[0], reverse=True)
 
                 for iou, d_idx, t_id in iou_matches:
                     if d_idx in matched_detections or t_id in matched_tracks:
                         continue
-                    # Cập nhật thông tin cho Track đã có từ đúng detection tương ứng
+                    # Cập nhật thông tin & bộ lọc vận tốc Kalman 2D cho Track đã khớp
                     det = detected_persons[d_idx]
                     track = self.active_tracks[t_id]
-                    track.bbox = det["bbox"]
+                    prev_cx = track._last_obs_cx if track._last_obs_cx is not None else 0.5 * (track.bbox[0] + track.bbox[2])
+                    prev_cy = track._last_obs_cy if track._last_obs_cy is not None else 0.5 * (track.bbox[1] + track.bbox[3])
+                    new_box = det["bbox"]
+                    new_cx = 0.5 * (new_box[0] + new_box[2])
+                    new_cy = 0.5 * (new_box[1] + new_box[3])
+                    step_dt = max(eff_dt, eff_dt * (track.missing_frames + 1))
+                    meas_vx = (new_cx - prev_cx) / step_dt
+                    meas_vy = (new_cy - prev_cy) / step_dt
+                    alpha_v = 0.65 if track._kf_updates >= 1 else 1.0
+                    track._vx = (1.0 - alpha_v) * track._vx + alpha_v * meas_vx
+                    track._vy = (1.0 - alpha_v) * track._vy + alpha_v * meas_vy
+                    track._kf_updates += 1
+                    track._pred_bbox = None
+                    track._last_obs_cx = new_cx
+                    track._last_obs_cy = new_cy
+
+                    track.bbox = new_box
                     track.area_ratio = det.get("area_ratio", 0.0)
                     track.confidence = det.get("confidence", 0.0)
                     track.last_seen_time = now
@@ -196,14 +258,17 @@ class PersonTracker:
                                 is_already_greeted = True
                                 break
                     
+                    d_box = det["bbox"]
                     new_track = TrackedPerson(
                         track_id=new_id,
-                        bbox=det["bbox"],
+                        bbox=d_box,
                         area_ratio=det.get("area_ratio", 0.0),
                         confidence=det.get("confidence", 0.0),
                         last_seen_time=now,
                         missing_frames=0,
-                        is_greeted=is_already_greeted
+                        is_greeted=is_already_greeted,
+                        _last_obs_cx=0.5 * (d_box[0] + d_box[2]),
+                        _last_obs_cy=0.5 * (d_box[1] + d_box[3]),
                     )
                     self.active_tracks[new_id] = new_track
 

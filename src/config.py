@@ -58,6 +58,7 @@ SIMILARITY_THRESHOLD = float(os.getenv("SIMILARITY_THRESHOLD", "0.70"))
 # Audio & STT Settings
 AUDIO_SAMPLE_RATE = int(os.getenv("AUDIO_SAMPLE_RATE", "16000"))
 AUDIO_CHANNELS = int(os.getenv("AUDIO_CHANNELS", "1"))
+AUDIO_INPUT_DEVICE = os.getenv("AUDIO_INPUT_DEVICE", "").strip() or None
 WHISPER_MODEL = os.getenv("WHISPER_MODEL", os.getenv("STT_MODEL", "small"))
 WHISPER_DEVICE = os.getenv("WHISPER_DEVICE", os.getenv("STT_DEVICE", "cuda"))
 WHISPER_COMPUTE_TYPE = os.getenv("WHISPER_COMPUTE_TYPE", "float16")
@@ -110,65 +111,35 @@ ROS_BRIDGE_HOST = os.getenv("ROS_BRIDGE_HOST", "127.0.0.1")
 ROS_BRIDGE_PORT = int(os.getenv("ROS_BRIDGE_PORT", "8765"))
 ROS_BRIDGE_AUTO_START = os.getenv("ROS_BRIDGE_AUTO_START", "false").lower() in ("true", "1", "yes")
 
+# Sprint 6: Persistent SQLite Sessions, Full-Duplex Barge-in & Proactive Suggestions
+SESSION_DB_PATH = Path(os.getenv("SESSION_DB_PATH", str(DATA_DIR / "dialogue_sessions.sqlite3")))
+FULL_DUPLEX_BARGE_IN_ENABLED = os.getenv("FULL_DUPLEX_BARGE_IN_ENABLED", "true").lower() in ("true", "1", "yes")
+PROACTIVE_SUGGESTION_ENABLED = os.getenv("PROACTIVE_SUGGESTION_ENABLED", "true").lower() in ("true", "1", "yes")
+PROACTIVE_VOICE_SUGGESTION = os.getenv("PROACTIVE_VOICE_SUGGESTION", "false").lower() in ("true", "1", "yes")
+
+_DEFAULT_LLM_ADAPTER = None
+
+
+def get_llm_adapter():
+    """Trả về thể hiện UnifiedLLMAdapter dùng chung cho RAG và Vision VQA (Điểm nghẽn 5)."""
+    global _DEFAULT_LLM_ADAPTER
+    from src.llm_adapter import UnifiedLLMAdapter
+
+    if _DEFAULT_LLM_ADAPTER is None or _DEFAULT_LLM_ADAPTER.provider != LLM_PROVIDER:
+        _DEFAULT_LLM_ADAPTER = UnifiedLLMAdapter(provider=LLM_PROVIDER)
+    return _DEFAULT_LLM_ADAPTER
+
 
 def get_embedding_model():
-    """Khởi tạo Embedding model dựa trên cấu hình LLM_PROVIDER."""
-    if LLM_PROVIDER == "gemini":
-        from langchain_google_genai import GoogleGenerativeAIEmbeddings
-        api_key = GOOGLE_API_KEY or os.getenv("GEMINI_API_KEY", "")
-        if not api_key:
-            raise ValueError("Chưa tìm thấy GOOGLE_API_KEY trong file .env!")
-        return GoogleGenerativeAIEmbeddings(
-            model=GEMINI_EMBEDDING_MODEL,
-            google_api_key=api_key
-        )
-    elif LLM_PROVIDER == "openai":
-        from langchain_openai import OpenAIEmbeddings
-        if not OPENAI_API_KEY:
-            raise ValueError("Chưa tìm thấy OPENAI_API_KEY trong file .env!")
-        return OpenAIEmbeddings(
-            model=OPENAI_EMBEDDING_MODEL,
-            openai_api_key=OPENAI_API_KEY
-        )
-    elif LLM_PROVIDER == "ollama":
-        from langchain_community.embeddings import OllamaEmbeddings
-        return OllamaEmbeddings(
-            base_url=OLLAMA_BASE_URL,
-            model=OLLAMA_EMBEDDING_MODEL
-        )
-    else:
-        raise ValueError(f"Không hỗ trợ LLM_PROVIDER: {LLM_PROVIDER}")
+    """Khởi tạo Embedding model thông qua UnifiedLLMAdapter."""
+    return get_llm_adapter().create_embedding_model()
 
 
 def get_llm_model(temperature: float = 0.1):
-    """Khởi tạo LLM Chat model dựa trên cấu hình LLM_PROVIDER."""
-    if LLM_PROVIDER == "gemini":
-        from langchain_google_genai import ChatGoogleGenerativeAI
-        api_key = GOOGLE_API_KEY or os.getenv("GEMINI_API_KEY", "")
-        if not api_key:
-            raise ValueError("Chưa tìm thấy GOOGLE_API_KEY trong file .env!")
-        return ChatGoogleGenerativeAI(
-            model=GEMINI_MODEL,
-            google_api_key=api_key,
-            temperature=temperature,
-            timeout=25,
-            max_retries=2
-        )
-    elif LLM_PROVIDER == "openai":
-        from langchain_openai import ChatOpenAI
-        if not OPENAI_API_KEY:
-            raise ValueError("Chưa tìm thấy OPENAI_API_KEY trong file .env!")
-        return ChatOpenAI(
-            model=OPENAI_MODEL,
-            openai_api_key=OPENAI_API_KEY,
-            temperature=temperature
-        )
-    elif LLM_PROVIDER == "ollama":
-        from langchain_community.chat_models import ChatOllama
-        return ChatOllama(
-            base_url=OLLAMA_BASE_URL,
-            model=OLLAMA_MODEL,
-            temperature=temperature
-        )
-    else:
-        raise ValueError(f"Không hỗ trợ LLM_PROVIDER: {LLM_PROVIDER}")
+    """Khởi tạo LLM Chat model thông qua UnifiedLLMAdapter."""
+    return get_llm_adapter().create_chat_model(temperature=temperature)
+
+
+def get_vision_client():
+    """Trả về Gemini Vision client dùng chung thông qua UnifiedLLMAdapter."""
+    return get_llm_adapter().get_vision_client()

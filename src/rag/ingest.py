@@ -18,7 +18,6 @@ from langchain_chroma import Chroma
 from langchain_community.document_loaders import (
     TextLoader,
     PyPDFLoader,
-    Docx2txtLoader
 )
 
 from src.config import (
@@ -47,8 +46,15 @@ def load_all_documents() -> List[Document]:
                 loader = PyPDFLoader(str(file_path))
                 loaded = loader.load()
             elif ext == ".docx":
-                loader = Docx2txtLoader(str(file_path))
-                loaded = loader.load()
+                try:
+                    from langchain_community.document_loaders import Docx2txtLoader
+                    loader = Docx2txtLoader(str(file_path))
+                    loaded = loader.load()
+                except ImportError:
+                    import docx
+                    doc_obj = docx.Document(str(file_path))
+                    paragraphs = [p.text.strip() for p in doc_obj.paragraphs if p.text and p.text.strip()]
+                    loaded = [Document(page_content="\n".join(paragraphs), metadata={"source": str(file_path)})]
             else:
                 continue
             
@@ -150,8 +156,17 @@ def build_vector_store():
     print("[3/3] Đang nhúng vector (Embedding) và lưu vào ChromaDB...")
     embedding_fn = get_embedding_model()
     
-    # Xóa sạch vector store cũ trước khi mở PersistentClient để tránh khóa chroma.sqlite3 trên Windows
-    if VECTOR_DB_DIR.exists() and any(VECTOR_DB_DIR.iterdir()):
+    # Sao lưu dự phòng vector_db cũ trước khi rebuild (tránh mất dữ liệu nếu Embedding API lỗi)
+    backup_dir = VECTOR_DB_DIR.with_name(f"{VECTOR_DB_DIR.name}.bak")
+    has_existing = VECTOR_DB_DIR.exists() and any(VECTOR_DB_DIR.iterdir())
+    if has_existing:
+        if backup_dir.exists():
+            shutil.rmtree(backup_dir, ignore_errors=True)
+        try:
+            shutil.copytree(VECTOR_DB_DIR, backup_dir)
+        except Exception as bak_err:
+            print(f"[!] Không thể tạo bản sao lưu vector_db trước khi rebuild ({bak_err}).")
+
         removed_dir = False
         try:
             print(f"[*] Đang dọn dẹp thư mục cơ sở dữ liệu tại: {VECTOR_DB_DIR}")
@@ -169,14 +184,14 @@ def build_vector_store():
                 try:
                     client.delete_collection("langchain")
                     print("[*] Đã xóa sạch collection 'langchain' cũ trong ChromaDB.")
-                except Exception:
-                    pass
+                except Exception as del_err:
+                    print(f"[!] Lưu ý khi xóa collection cũ: {del_err}")
                 try:
                     client.clear_system_cache()
-                except Exception:
-                    pass
-            except Exception:
-                pass
+                except Exception as cache_err:
+                    print(f"[!] Lưu ý khi xóa cache Chroma: {cache_err}")
+            except Exception as cli_err:
+                print(f"[!] Không mở được Chroma PersistentClient để dọn collection ({cli_err}).")
             finally:
                 if client is not None:
                     del client
@@ -188,12 +203,26 @@ def build_vector_store():
                 print(f"[!] Cảnh báo không thể xóa thư mục ({e}), collection mới vẫn sẽ được tạo lại.")
 
     # Tạo persistent vector store với không gian độ đo Cosine chuẩn xác
-    vector_store = Chroma.from_documents(
-        documents=chunks,
-        embedding=embedding_fn,
-        persist_directory=str(VECTOR_DB_DIR),
-        collection_metadata={"hnsw:space": "cosine"},
-    )
+    try:
+        vector_store = Chroma.from_documents(
+            documents=chunks,
+            embedding=embedding_fn,
+            persist_directory=str(VECTOR_DB_DIR),
+            collection_metadata={"hnsw:space": "cosine"},
+        )
+    except Exception:
+        if has_existing and backup_dir.exists():
+            print(f"[!] Lỗi khi tạo Vector Store mới, đang khôi phục từ bản sao lưu {backup_dir.name}...")
+            shutil.rmtree(VECTOR_DB_DIR, ignore_errors=True)
+            try:
+                shutil.move(str(backup_dir), str(VECTOR_DB_DIR))
+            except Exception as restore_err:
+                print(f"[!] Lỗi khôi phục bản sao lưu vector_db: {restore_err}")
+        raise
+    else:
+        if backup_dir.exists():
+            shutil.rmtree(backup_dir, ignore_errors=True)
+
     print(f"[SUCCESS] Đã lưu cơ sở dữ liệu Vector bền vững tại: {VECTOR_DB_DIR}")
     print("=" * 60)
     return vector_store

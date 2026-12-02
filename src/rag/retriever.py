@@ -1,10 +1,13 @@
 """
 Module truy vấn RAG và kiểm soát câu trả lời (Sprint 1 - Não bộ).
 """
+import math
+import re
 import sys
 import time
+from collections import Counter
 from pathlib import Path
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Tuple
 
 # Thêm thư mục prototype vào sys.path
 PROTOTYPE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -70,6 +73,85 @@ ADMIN_PROCEDURE_KEYWORDS = [
 ]
 
 
+_LEGAL_STOPWORDS = frozenset({
+    "là", "và", "của", "cho", "tại", "về", "các", "có", "được", "trong", "này",
+    "đó", "những", "cần", "gì", "nào", "bao", "nhiêu", "làm", "như", "thế", "thì",
+    "hỏi", "tôi", "em", "anh", "chị", "quý", "khách", "ạ", "với", "hoặc", "khi",
+})
+
+
+def _tokenize_admin_text(text: str) -> List[str]:
+    """Tách token bảo toàn mã hiệu văn bản/mẫu đơn (VD: '73/2024/tt-btc', 'ct01')."""
+    if not text:
+        return []
+    raw_tokens = re.findall(r"[0-9a-zA-ZÀ-ỹ/_.-]+", text.lower())
+    tokens: List[str] = []
+    for tok in raw_tokens:
+        clean = tok.strip("._-/")
+        if len(clean) <= 1 and not clean.isdigit():
+            continue
+        if clean in _LEGAL_STOPWORDS:
+            continue
+        tokens.append(clean)
+        if "/" in clean or "-" in clean:
+            for part in re.split(r"[/-]+", clean):
+                if len(part) >= 2 and part not in _LEGAL_STOPWORDS:
+                    tokens.append(part)
+    return tokens
+
+
+class BM25Lite:
+    """Bộ chấm điểm từ khóa BM25 siêu nhẹ chạy thuần Python trên RAM (< 1ms cho kho văn bản nội bộ)."""
+
+    def __init__(self, documents: List[Any], k1: float = 1.5, b: float = 0.75):
+        self.documents = list(documents)
+        self.k1 = float(k1)
+        self.b = float(b)
+        self.doc_freqs: List[Counter] = []
+        self.doc_lens: List[int] = []
+        self.idf: Dict[str, float] = {}
+        df: Counter = Counter()
+
+        for doc in self.documents:
+            tokens = _tokenize_admin_text(getattr(doc, "page_content", "") or "")
+            freqs = Counter(tokens)
+            self.doc_freqs.append(freqs)
+            self.doc_lens.append(len(tokens))
+            for term in freqs:
+                df[term] += 1
+
+        n_docs = len(self.documents)
+        self.avgdl = (sum(self.doc_lens) / n_docs) if n_docs > 0 else 1.0
+        for term, n_q in df.items():
+            self.idf[term] = math.log(((n_docs - n_q + 0.5) / (n_q + 0.5)) + 1.0)
+
+    def search(self, query: str, top_k: int = 5) -> List[Tuple[Any, float, int, bool]]:
+        """Trả về [(doc, bm25_score, matched_unique_terms, has_code_match)] sắp xếp giảm dần."""
+        q_tokens = _tokenize_admin_text(query)
+        if not q_tokens or not self.documents:
+            return []
+        unique_q = list(dict.fromkeys(q_tokens))
+        results: List[Tuple[Any, float, int, bool]] = []
+        for doc, freqs, dl in zip(self.documents, self.doc_freqs, self.doc_lens):
+            score = 0.0
+            matched_terms = 0
+            has_code = False
+            for term in unique_q:
+                tf = freqs.get(term, 0)
+                if tf <= 0:
+                    continue
+                matched_terms += 1
+                if any(ch.isdigit() for ch in term) or "/" in term or term in ("vneid", "cccd", "gplx"):
+                    has_code = True
+                idf = self.idf.get(term, 0.0)
+                denom = tf + self.k1 * (1.0 - self.b + self.b * (dl / max(1.0, self.avgdl)))
+                score += idf * ((tf * (self.k1 + 1.0)) / max(1e-9, denom))
+            if score > 0.0:
+                results.append((doc, score, matched_terms, has_code))
+        results.sort(key=lambda item: item[1], reverse=True)
+        return results[:top_k]
+
+
 def is_admin_procedure_query(query: str) -> bool:
     """Kiểm tra xem câu hỏi có thuộc nhóm thủ tục hành chính / pháp lý hay không."""
     q = query.lower()
@@ -90,6 +172,8 @@ class AdministrativeRAG:
             collection_metadata={"hnsw:space": "cosine"},
         )
         self.llm = get_llm_model(temperature=0.1)
+        self._bm25_index: Optional[BM25Lite] = None
+        self._bm25_loaded: bool = False
         
         # Thiết lập Prompt Chain cho CSDL nội bộ
         self.prompt = ChatPromptTemplate.from_messages([
@@ -104,6 +188,90 @@ class AdministrativeRAG:
             ("human", "{question}")
         ])
         self.web_chain = self.web_prompt | self.llm | StrOutputParser()
+
+    def load_bm25_index(self, documents: Optional[List[Any]] = None) -> Optional[BM25Lite]:
+        """Khởi tạo bộ chỉ mục BM25 nội bộ phục vụ tìm kiếm lai (Hybrid Cosine + BM25 RRF)."""
+        if documents is not None:
+            self._bm25_index = BM25Lite(documents) if documents else None
+            self._bm25_loaded = True
+            return self._bm25_index
+
+        if self._bm25_loaded:
+            return self._bm25_index
+
+        self._bm25_loaded = True
+        try:
+            raw = self.vector_store.get()
+        except Exception:
+            raw = None
+
+        if not isinstance(raw, dict):
+            return None
+        docs_txt = raw.get("documents")
+        metas = raw.get("metadatas") or []
+        if not isinstance(docs_txt, list) or not docs_txt:
+            return None
+
+        from langchain_core.documents import Document
+
+        built_docs = []
+        for idx, txt in enumerate(docs_txt):
+            if not isinstance(txt, str) or not txt.strip():
+                continue
+            meta = metas[idx] if idx < len(metas) and isinstance(metas[idx], dict) else {}
+            built_docs.append(Document(page_content=txt, metadata=meta))
+        self._bm25_index = BM25Lite(built_docs) if built_docs else None
+        return self._bm25_index
+
+    def _hybrid_bm25_fusion(
+        self,
+        search_query: str,
+        docs_with_scores: List[Tuple[Any, float]],
+        k: int = 3,
+    ) -> List[Tuple[Any, float]]:
+        """
+        Kết hợp điểm Dense Cosine + BM25 (Reciprocal Rank Fusion nhẹ + xác nhận mã hiệu văn bản)
+        mà vẫn bảo toàn ngưỡng từ chối an toàn với câu hỏi ngoài phạm vi.
+        """
+        bm25 = self.load_bm25_index()
+        if bm25 is None:
+            return docs_with_scores
+
+        bm25_hits = bm25.search(search_query, top_k=max(k, 5))
+        if not bm25_hits:
+            return docs_with_scores
+
+        max_bm25 = max(item[1] for item in bm25_hits) or 1.0
+        merged: Dict[Tuple[str, str], Tuple[Any, float]] = {}
+        for doc, dense_score in docs_with_scores:
+            meta = getattr(doc, "metadata", None) or {}
+            key = (str(meta.get("source_file", "")), str(getattr(doc, "page_content", "")))
+            prev = merged.get(key)
+            if prev is None or float(dense_score) > float(prev[1]):
+                merged[key] = (doc, float(dense_score))
+
+        # Tổng hợp chứng cứ BM25 với ranh giới chặt tránh nâng điểm nhầm tài liệu OOD
+        near_floor = max(0.50, self.similarity_threshold - 0.12)
+        is_short_code_query = len(_tokenize_admin_text(search_query)) <= 2
+        for rank_idx, (bm_doc, bm_score, matched_terms, has_code) in enumerate(bm25_hits):
+            meta = getattr(bm_doc, "metadata", None) or {}
+            key = (str(meta.get("source_file", "")), str(getattr(bm_doc, "page_content", "")))
+            bm_ratio = bm_score / max_bm25
+            rrf_bonus = 1.0 / (60.0 + rank_idx + 1.0)
+            if key in merged:
+                dense_doc, dense_score = merged[key]
+                fused_score = dense_score
+                if dense_score >= near_floor and (matched_terms >= 2 or (has_code and is_short_code_query)) and bm_ratio >= 0.45:
+                    lexical_boost = min(0.12, 0.05 * bm_ratio + (0.06 if has_code else 0.02) + rrf_bonus)
+                    fused_score = min(0.99, dense_score + lexical_boost)
+                merged[key] = (dense_doc, fused_score)
+            elif has_code and (matched_terms >= 2 or is_short_code_query) and bm_ratio >= 0.75:
+                # Kéo bổ sung đoạn chứa chính xác mã thông tư/biểu mẫu bị rơi khỏi top-k dense
+                lexical_score = min(0.84, max(self.similarity_threshold + 0.02, 0.62 + 0.15 * bm_ratio))
+                merged[key] = (bm_doc, lexical_score)
+
+        ranked = sorted(merged.values(), key=lambda pair: float(pair[1]), reverse=True)
+        return ranked[:max(k, len(docs_with_scores))]
 
     def query_web_search(
         self,
@@ -246,10 +414,13 @@ class AdministrativeRAG:
             print(f"[!] Lỗi truy vấn Vector Store: {e}")
             docs_with_scores = []
         retrieval_latency = time.time() - t0
+        docs_with_scores = self._hybrid_bm25_fusion(search_query, docs_with_scores, k=k)
 
         # 1.5. Lớp 2 Phân tích độ phân tán vector (Vector Entropy Check)
         if ambiguity_detector:
-            entropy_res = ambiguity_detector.vector_entropy_check(question, docs_with_scores, session=session)
+            entropy_res = ambiguity_detector.vector_entropy_check(
+                question, docs_with_scores, session=session, threshold=self.similarity_threshold
+            )
             if entropy_res.is_ambiguous:
                 return {
                     "status": "early_result",

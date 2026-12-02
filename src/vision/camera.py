@@ -109,22 +109,41 @@ class VideoCaptureThread:
                 try:
                     if cv2 is not None:
                         new_cap = cv2.VideoCapture(self.source)
+                        if not new_cap or not new_cap.isOpened():
+                            if new_cap:
+                                try:
+                                    new_cap.release()
+                                except Exception:
+                                    pass
+                            continue
                         new_cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
                         new_cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
                         new_cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                        old_cap = None
                         with self._lock:
                             if self._is_running:
+                                old_cap = self.cap
                                 self.cap = new_cap
                                 cap = new_cap
                                 consecutive_failures = 0
                             else:
-                                new_cap.release()
-                                break
+                                old_cap = new_cap
+                        if old_cap:
+                            try:
+                                old_cap.release()
+                            except Exception:
+                                pass
+                        if not self._is_running:
+                            break
                 except Exception:
                     continue
 
             try:
-                ret, frame = cap.read()
+                with self._lock:
+                    active_cap = self.cap if self._is_running else None
+                if not active_cap:
+                    continue
+                ret, frame = active_cap.read()
             except Exception:
                 ret, frame = False, None
 
@@ -149,6 +168,8 @@ class VideoCaptureThread:
 
             consecutive_failures = 0
             with self._lock:
+                if not self._is_running:
+                    break
                 self.current_frame = frame
                 self.last_update_time = time.time()
                 self.is_connected = True

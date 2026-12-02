@@ -8,10 +8,8 @@ from pathlib import Path
 from typing import List, Dict, Any, Optional, Tuple
 import numpy as np
 
-try:
-    from ultralytics import YOLO
-except ImportError:
-    YOLO = None
+# Giữ biến module-level YOLO=None để lazy import khi khởi tạo model, đồng thời hỗ trợ patch() khi test
+YOLO = None
 
 from .tracker import PersonTracker, TrackedPerson
 
@@ -52,26 +50,37 @@ class ObjectDetector:
         self._initialize_model()
 
     def _initialize_model(self):
-        """Khởi tạo mô hình YOLOv8."""
-        if YOLO is None:
-            print("[❌ YOLO ERROR] Thư viện ultralytics chưa được cài đặt!")
-            return
-
-        import torch
-        # Tự động điều chỉnh thiết bị nếu GPU không sẵn sàng
-        if self.device in ("0", "cuda"):
-            if not (hasattr(torch, "cuda") and torch.cuda.is_available()):
-                print(f"[ℹ️ YOLO DEVICE] PyTorch không có CUDA khả dụng. Tự động chuyển device='cpu'.")
-                self.device = "cpu"
-
+        """Khởi tạo mô hình YOLOv8 (lazy-load ultralytics khi thực sự cần nạp trọng số)."""
         model_file = Path(self.model_path)
         if not model_file.exists():
             print(f"[⚠️ YOLO WARNING] Tệp mô hình không tồn tại tại: {model_file}")
             return
 
+        yolo_cls = YOLO
+        if yolo_cls is None:
+            try:
+                from ultralytics import YOLO as _UltrYOLO
+                yolo_cls = _UltrYOLO
+            except ImportError:
+                yolo_cls = None
+        if yolo_cls is None:
+            print("[❌ YOLO ERROR] Thư viện ultralytics chưa được cài đặt!")
+            return
+
+        try:
+            import torch
+        except Exception as exc:
+            print(f"[⚠️ YOLO DEVICE] Không thể nạp torch ({exc}); thử chuyển device='cpu'.")
+            torch = None
+        # Tự động điều chỉnh thiết bị nếu GPU không sẵn sàng
+        if self.device in ("0", "cuda"):
+            if torch is None or not (hasattr(torch, "cuda") and torch.cuda.is_available()):
+                print(f"[ℹ️ YOLO DEVICE] PyTorch không có CUDA khả dụng. Tự động chuyển device='cpu'.")
+                self.device = "cpu"
+
         try:
             print(f"[👁️ YOLO] Đang nạp mô hình Object Detector từ '{model_file.name}' (Device={self.device})...")
-            self.model = YOLO(str(model_file))
+            self.model = yolo_cls(str(model_file))
             self.is_ready = True
             print(f"[✅ YOLO READY] Mô hình YOLOv8 đã sẵn sàng nhận diện trên [{str(self.device).upper()}].")
         except Exception as e:
@@ -80,7 +89,7 @@ class ObjectDetector:
                 print("[🔄 YOLO FALLBACK] Thử nạp lại mô hình trên CPU...")
                 try:
                     self.device = "cpu"
-                    self.model = YOLO(str(model_file))
+                    self.model = yolo_cls(str(model_file))
                     self.is_ready = True
                     print("[✅ YOLO READY] Đã nạp thành công trên CPU.")
                 except Exception as ex:

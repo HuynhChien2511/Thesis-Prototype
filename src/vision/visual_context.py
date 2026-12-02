@@ -20,17 +20,17 @@ except ImportError:
 from .camera import VideoCaptureThread
 from .detector import ObjectDetector, DetectionResult
 from ..config import (
-    GOOGLE_API_KEY,
-    GEMINI_MODEL,
     PROACTIVE_GREETING_ENABLED,
     PROACTIVE_GREETING_RATIO,
-    PROACTIVE_COOLDOWN_SEC
+    PROACTIVE_COOLDOWN_SEC,
+    get_llm_adapter,
 )
 
 # Từ khóa & biểu thức nhận biết người dùng đang đặt câu hỏi về thị giác / không gian trước mặt
 # (Tránh bắt nhầm cụm hành chính: "xem hộ chiếu", "xem hộ khẩu", "thông báo gì", "báo cáo gì")
 VISUAL_QUERY_KEYWORDS = [
-    "thấy gì", "trước mặt", "nhìn thấy", "nhìn giúp", "nhìn xem",
+    "thấy gì", "thấy tôi", "thấy rõ", "nhìn rõ", "nhìn thấy tôi",
+    "trước mặt", "nhìn thấy", "nhìn giúp", "nhìn xem",
     "xem hộ tôi", "xem hộ em", "xem hộ mình", "xem giúp tôi", "xem giúp em",
     "đây là gì", "giấy này", "tờ này", "cầm gì",
     "bao nhiêu người", "mấy người", "ai đây", "mặc áo gì", "áo màu gì",
@@ -67,6 +67,7 @@ class VisionContextManager:
         
         self.greeting_paused = False  # Tạm dừng chào khi đang trong phiên hỏi đáp
         self.consecutive_ungreeted_frames: int = 0
+        self._last_greeting_time: float = 0.0
         
         # Client Gemini Vision
         self._genai_client = None
@@ -127,9 +128,12 @@ class VisionContextManager:
                 else:
                     self.consecutive_ungreeted_frames = max(0, self.consecutive_ungreeted_frames - 1)
 
-                # Yêu cầu xuất hiện ổn định ít nhất 3 frames liên tiếp (~0.25s) để chống nhiễu
-                if self.consecutive_ungreeted_frames >= 3:
+                # Yêu cầu xuất hiện ổn định ít nhất 3 frames liên tiếp (~0.25s) và tôn trọng cooldown chống spam
+                now_m = time.monotonic()
+                cooldown_ok = (self._last_greeting_time <= 0.0) or ((now_m - self._last_greeting_time) >= PROACTIVE_COOLDOWN_SEC)
+                if self.consecutive_ungreeted_frames >= 3 and cooldown_ok:
                     self.consecutive_ungreeted_frames = 0
+                    self._last_greeting_time = now_m
                     
                     # Xác định nhóm đông hay người đơn lẻ
                     total_people = result.person_count
@@ -155,8 +159,8 @@ class VisionContextManager:
             else:
                 self.consecutive_ungreeted_frames = 0
 
-            # Nghỉ ngắn giữa các chu kỳ quét để tiết kiệm CPU
-            time.sleep(0.08)
+            # Nghỉ ngắn giữa các chu kỳ quét; giảm tần suất khi tạm dừng chào hỏi để tiết kiệm CPU
+            time.sleep(0.25 if self.greeting_paused else 0.08)
 
     def get_current_perception(self) -> DetectionResult:
         """Lấy kết quả nhận diện mới nhất."""
@@ -168,6 +172,20 @@ class VisionContextManager:
         if not query:
             return False
         clean_q = query.lower()
+        explicit_visual = (
+            "trước mặt", "camera", "nhìn thấy", "nhìn rõ", "thấy tôi", "thấy rõ",
+            "thấy gì", "tờ này", "giấy này", "đây là gì", "mặc áo", "áo màu gì",
+            "bao nhiêu người", "mấy người", "ai đây", "vật gì", "đang làm gì",
+        )
+        if any(tok in clean_q for tok in explicit_visual):
+            return True
+        admin_context = (
+            "thủ tục", "hồ sơ", "giấy tờ", "lệ phí", "căn cước", "cccd",
+            "tạm trú", "thường trú", "kết hôn", "khai sinh", "khai tử",
+            "hộ chiếu", "hộ khẩu", "nghị định", "thông tư", "mẫu ct", "ubnd",
+        )
+        if any(tok in clean_q for tok in admin_context):
+            return False
         for kw in VISUAL_QUERY_KEYWORDS:
             if kw in clean_q:
                 return True
@@ -201,14 +219,6 @@ class VisionContextManager:
             }
 
         try:
-            from google import genai
-            from google.genai import types
-
-            with self._client_lock:
-                if self._genai_client is None:
-                    self._genai_client = genai.Client(api_key=GOOGLE_API_KEY)
-                client = self._genai_client
-
             system_instruction = (
                 "Bạn là Robot Trợ lý Hành chính công thông minh có gắn Camera trước ngực. "
                 "Hãy quan sát hình ảnh được chụp trực tiếp từ camera của bạn và trả lời câu hỏi "
@@ -216,20 +226,24 @@ class VisionContextManager:
                 "Nếu là giấy tờ tùy thân, hãy đọc và giải thích loại giấy tờ hoặc thủ tục liên quan."
             )
 
-            response = client.models.generate_content(
-                model=GEMINI_MODEL,
-                contents=[
-                    types.Part.from_bytes(data=jpeg_bytes, mime_type="image/jpeg"),
-                    question
-                ],
-                config=types.GenerateContentConfig(
-                    system_instruction=system_instruction,
-                    temperature=0.2
-                )
+            with self._client_lock:
+                client_override = self._genai_client
+            adapter = get_llm_adapter()
+            if client_override is None:
+                client_override = adapter.get_vision_client()
+                with self._client_lock:
+                    self._genai_client = client_override
+
+            answer_text = adapter.ask_multimodal_vision(
+                jpeg_bytes=jpeg_bytes,
+                question=question,
+                system_instruction=system_instruction,
+                temperature=0.2,
+                client_override=client_override,
             )
 
             latency = round(time.time() - t_start, 2)
-            answer_text = response.text.strip() if response.text else "Không nhận được phản hồi từ mô hình thị giác."
+            answer_text = answer_text or "Không nhận được phản hồi từ mô hình thị giác."
 
             return {
                 "answer": answer_text,

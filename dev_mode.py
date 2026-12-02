@@ -11,6 +11,7 @@ import sys
 import time
 import threading
 from pathlib import Path
+from typing import Optional
 
 # Thêm thư mục prototype vào sys.path
 PROTOTYPE_DIR = Path(__file__).resolve().parent
@@ -27,6 +28,7 @@ if sys.stdout.encoding != 'utf-8':
 
 import cv2
 import numpy as np
+from src.config import SESSION_DB_PATH
 from src.pipeline import VoiceAgentPipeline
 from src.vision.hud_renderer import DevHUDVisualizer
 
@@ -51,15 +53,26 @@ class DevModeDashboard:
     """
     Bộ điều khiển trung tâm Dev Mode HUD Dashboard (Phản hồi tức thì, không giật lag).
     """
-    def __init__(self, tts_enabled: bool = True, vision_enabled: Optional[bool] = None):
+    def __init__(
+        self,
+        tts_enabled: bool = True,
+        vision_enabled: Optional[bool] = None,
+        ros_enabled: Optional[bool] = None,
+        auto_start_bridge: Optional[bool] = None,
+    ):
         print("\n" + "=" * 75)
         print(" KHỞI TẠO CHẾ ĐỘ NHÀ PHÁT TRIỂN (DEVELOPER HUD DASHBOARD) ")
         print("=" * 75)
         
+        from src.config import VISION_ENABLED
+
         self.pipeline = VoiceAgentPipeline(
             record_mode="ptt",
             tts_enabled=tts_enabled,
-            vision_enabled=True if vision_enabled is None else vision_enabled,
+            vision_enabled=VISION_ENABLED if vision_enabled is None else vision_enabled,
+            ros_enabled=ros_enabled,
+            auto_start_bridge=auto_start_bridge,
+            session_db_path=SESSION_DB_PATH,
         )
         self.hud = DevHUDVisualizer(target_width=960, target_height=720)
         self.is_running = True
@@ -78,12 +91,18 @@ class DevModeDashboard:
         self._mic_stop_event: Optional[threading.Event] = None
 
     def _toggle_or_start_mic(self):
-        """Bật thu âm (hoặc bấm lần 2 để dừng thu âm ngay lập tức) mà không đụng stdin."""
+        """Bật thu âm (hoặc bấm lần 2 để dừng thu âm ngay lập tức; ngắt loa tức thì nếu robot đang nói)."""
         with self._mic_lock:
             if self._mic_stop_event is not None and not self._mic_stop_event.is_set():
                 print("\n[⏹️ DỪNG THU ÂM] Đang kết thúc thu âm Push-to-Talk...")
                 self._mic_stop_event.set()
                 return
+        if self.pipeline.tts.is_speaking():
+            self.pipeline.interrupt_speaking_on_barge_in(reason="hud_spacebar")
+            # Đợi worker cũ nhả _action_lock ngắn (<= 60ms) để nối mic liền mạch
+            deadline = time.monotonic() + 0.12
+            while time.monotonic() < deadline and (self._action_lock.locked() or self.pipeline.is_busy()):
+                time.sleep(0.01)
         self._dispatch_action("mic")
 
     def _dispatch_action(self, action_type: str, arg: str = ""):
@@ -95,6 +114,12 @@ class DevModeDashboard:
             self._action_lock.release()
             print("\n[⏳ HỆ THỐNG ĐANG BẬN] Đang xử lý câu hỏi trước, vui lòng chờ trong giây lát...")
             return
+
+        precreated_mic_stop: Optional[threading.Event] = None
+        if action_type == "mic":
+            precreated_mic_stop = threading.Event()
+            with self._mic_lock:
+                self._mic_stop_event = precreated_mic_stop
 
         def worker():
             try:
@@ -121,7 +146,7 @@ class DevModeDashboard:
                         streaming_tts=True
                     )
                 elif action_type == "mic":
-                    stop_ev = threading.Event()
+                    stop_ev = precreated_mic_stop if precreated_mic_stop is not None else threading.Event()
                     with self._mic_lock:
                         self._mic_stop_event = stop_ev
                     self.pipeline.telemetry["status"] = "LISTENING"
@@ -155,10 +180,14 @@ class DevModeDashboard:
     def _terminal_listener(self):
         """Luồng đọc lệnh từ Terminal chạy nền (Không làm nghẽn cửa sổ đồ họa)."""
         while self.is_running:
+            if sys.stdin is None or sys.stdin.closed:
+                break
             try:
                 raw_cmd = input().strip()
-            except (KeyboardInterrupt, EOFError):
+            except KeyboardInterrupt:
                 self.is_running = False
+                break
+            except (EOFError, OSError, ValueError):
                 break
 
             if not raw_cmd:
@@ -194,10 +223,6 @@ class DevModeDashboard:
         # Tạm dừng chào hỏi spam khi khởi động
         self.pipeline.pause_proactive_greeting()
 
-        # Tạo luồng đọc lệnh Terminal chạy ngầm
-        term_thread = threading.Thread(target=self._terminal_listener, daemon=True, name="DevTerminalListener")
-        term_thread.start()
-
         print("\n" + "=" * 75)
         print(" 🤖 ROBOT TRỢ LÝ AI - DEVELOPER TELEMETRY HUD (DEV MODE) ")
         print("=" * 75)
@@ -217,7 +242,15 @@ class DevModeDashboard:
 
         try:
             # Khởi tạo cửa sổ OpenCV duy nhất bên trong try để đảm bảo cleanup luôn chạy
-            cv2.namedWindow(self.window_name, cv2.WINDOW_AUTOSIZE)
+            try:
+                cv2.namedWindow(self.window_name, cv2.WINDOW_AUTOSIZE)
+            except Exception as gui_err:
+                print(f"[❌ HUD GUI ERROR] Không thể khởi tạo cửa sổ OpenCV ({gui_err}).")
+                return
+
+            # Tạo luồng đọc lệnh Terminal sau khi cửa sổ GUI khởi tạo thành công
+            term_thread = threading.Thread(target=self._terminal_listener, daemon=True, name="DevTerminalListener")
+            term_thread.start()
 
             while self.is_running:
                 # 1. Lấy khung hình mới nhất từ Camera
@@ -247,11 +280,15 @@ class DevModeDashboard:
                 rendered_frame = self.hud.render(frame, detection_res, telemetry_snapshot)
                 
                 # 5. Hiển thị lên cửa sổ duy nhất
-                cv2.imshow(self.window_name, rendered_frame)
-                key = cv2.waitKey(20) & 0xFF
+                try:
+                    cv2.imshow(self.window_name, rendered_frame)
+                    key = cv2.waitKey(20) & 0xFF
 
-                # Bắt sự kiện bấm nút [X] đóng cửa sổ GUI
-                if cv2.getWindowProperty(self.window_name, cv2.WND_PROP_VISIBLE) < 1:
+                    # Bắt sự kiện bấm nút [X] đóng cửa sổ GUI
+                    if cv2.getWindowProperty(self.window_name, cv2.WND_PROP_VISIBLE) < 1:
+                        self.is_running = False
+                        break
+                except cv2.error:
                     self.is_running = False
                     break
 
@@ -293,8 +330,18 @@ class DevModeDashboard:
             print("\n[+] Đã đóng Dev Mode an toàn. Cảm ơn bạn!")
 
 
-def run_dev_dashboard(tts_enabled: bool = True, vision_enabled: Optional[bool] = None):
-    dashboard = DevModeDashboard(tts_enabled=tts_enabled, vision_enabled=vision_enabled)
+def run_dev_dashboard(
+    tts_enabled: bool = True,
+    vision_enabled: Optional[bool] = None,
+    ros_enabled: Optional[bool] = None,
+    auto_start_bridge: Optional[bool] = None,
+):
+    dashboard = DevModeDashboard(
+        tts_enabled=tts_enabled,
+        vision_enabled=vision_enabled,
+        ros_enabled=ros_enabled,
+        auto_start_bridge=auto_start_bridge,
+    )
     dashboard.start()
 
 
@@ -302,8 +349,17 @@ def main():
     import argparse
     parser = argparse.ArgumentParser(description="Developer Telemetry Dashboard")
     parser.add_argument("--no-tts", action="store_true", help="Vô hiệu hóa phát giọng nói TTS")
+    parser.add_argument("--no-vision", action="store_true", help="Tắt module Camera/YOLOv8")
+    ros_group = parser.add_mutually_exclusive_group()
+    ros_group.add_argument("--ros-server", action="store_true", help="Tự khởi chạy ROS 2 IPC Bridge Server trong nền")
+    ros_group.add_argument("--no-ros", action="store_true", help="Tắt cầu nối điều khiển Robot ROS 2")
     args, _ = parser.parse_known_args()
-    run_dev_dashboard(tts_enabled=not args.no_tts)
+    run_dev_dashboard(
+        tts_enabled=not args.no_tts,
+        vision_enabled=False if args.no_vision else None,
+        ros_enabled=False if args.no_ros else None,
+        auto_start_bridge=True if args.ros_server else None,
+    )
 
 
 if __name__ == "__main__":

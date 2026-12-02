@@ -7,6 +7,7 @@ Tích hợp trọn gói 4 Sprint:
   - Sprint 4: Trái tim điều phối (Pipeline toàn trình End-to-End)
 """
 import sys
+import time
 import argparse
 from pathlib import Path
 
@@ -34,6 +35,7 @@ from src.config import (
     DATA_DIR,
     VECTOR_DB_DIR,
     ROS_BRIDGE_PORT,
+    SESSION_DB_PATH,
 )
 from src.pipeline import VoiceAgentPipeline
 
@@ -148,16 +150,22 @@ def main():
 
     if args.mode == "dev":
         from dev_mode import run_dev_dashboard
-        run_dev_dashboard(tts_enabled=tts_enabled, vision_enabled=vision_enabled)
+        run_dev_dashboard(
+            tts_enabled=tts_enabled,
+            vision_enabled=vision_enabled,
+            ros_enabled=ros_enabled,
+            auto_start_bridge=True if args.ros_server else None,
+        )
         return
 
-    # Khởi tạo Pipeline tích hợp toàn trình
+    # Khởi tạo Pipeline tích hợp toàn trình (bật lưu phiên SQLite bền vững)
     pipeline = VoiceAgentPipeline(
         record_mode="ptt",
         tts_enabled=tts_enabled,
         vision_enabled=vision_enabled,
         ros_enabled=ros_enabled,
         auto_start_bridge=True if args.ros_server else None,
+        session_db_path=SESSION_DB_PATH,
     )
     # Tạm dừng chào hỏi chủ động khi ở màn hình Menu để tránh spam console
     pipeline.pause_proactive_greeting()
@@ -199,8 +207,14 @@ def main():
                     run_receptionist_mode(pipeline)
                 elif choice == "6":
                     pipeline.cleanup()
+                    time.sleep(0.25)
                     from dev_mode import run_dev_dashboard
-                    run_dev_dashboard(tts_enabled=tts_enabled, vision_enabled=vision_enabled)
+                    run_dev_dashboard(
+                        tts_enabled=tts_enabled,
+                        vision_enabled=vision_enabled,
+                        ros_enabled=ros_enabled,
+                        auto_start_bridge=True if args.ros_server else None,
+                    )
                     return
                 elif choice in ["0", "q", "exit", "quit"]:
                     print("\n[+] Đã thoát hệ thống. Cảm ơn bạn!")

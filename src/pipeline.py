@@ -6,12 +6,13 @@ Kết nối 4 module cơ bản:
   3. Não bộ tri thức (AdministrativeRAG: ChromaDB + Gemini LLM)
   4. Khuôn miệng phát âm (TextToSpeech: Edge-TTS + Pygame Mixer)
 """
+import math
 import sys
 import time
 import re
 import threading
 from pathlib import Path
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Union
 
 # Thêm prototype vào sys.path
 PROTOTYPE_DIR = Path(__file__).resolve().parent.parent
@@ -63,6 +64,10 @@ from src.config import (
     ROS_BRIDGE_HOST,
     ROS_BRIDGE_PORT,
     ROS_BRIDGE_AUTO_START,
+    SESSION_DB_PATH,
+    FULL_DUPLEX_BARGE_IN_ENABLED,
+    PROACTIVE_SUGGESTION_ENABLED,
+    PROACTIVE_VOICE_SUGGESTION,
 )
 
 # Danh sách từ khóa người dùng muốn kết thúc phiên làm việc
@@ -81,14 +86,22 @@ class VoiceAgentPipeline:
         vision_enabled: Optional[bool] = None,
         ros_enabled: Optional[bool] = None,
         auto_start_bridge: Optional[bool] = None,
+        session_db_path: Optional[Union[str, Path]] = None,
+        barge_in_enabled: Optional[bool] = None,
+        proactive_suggestions_enabled: Optional[bool] = None,
+        proactive_voice_suggestion: Optional[bool] = None,
     ):
         """
-        Khởi tạo Pipeline tích hợp toàn trình (Sprint 4 & 5):
+        Khởi tạo Pipeline tích hợp toàn trình (Sprint 4 - 6):
         - record_mode: "ptt" (Push-to-Talk) hoặc "vad" (Voice Activity Detection)
         - tts_enabled: Bật/tắt phát âm thanh ra loa
         - vision_enabled: Bật/tắt module thị giác thời gian thực (Camera + YOLOv8)
         - ros_enabled: Bật/tắt cầu nối điều khiển Robot ROS 2 IPC
         - auto_start_bridge: Tự động khởi chạy bridge_server trong nền nếu chưa có tiến trình ngoài
+        - session_db_path: Đường dẫn SQLite lưu phiên hội thoại bền vững (None = chỉ RAM cho unit test)
+        - barge_in_enabled: Bật/tắt ngắt giọng đọc TTS tức thì (< 50 ms) khi có người chen ngang
+        - proactive_suggestions_enabled: Bật/tắt gợi ý câu hỏi tiếp theo dựa trên trạng thái hội thoại
+        - proactive_voice_suggestion: Bật/tắt đọc thành tiếng câu hỏi gợi ý sau lượt trả lời
         """
         print("=" * 70)
         print(" KHỞI ĐỘNG HỆ THỐNG TRỢ LÝ ROBOT HÀNH CHÍNH CÔNG (STAGE 5 INTEGRATION) ")
@@ -99,6 +112,18 @@ class VoiceAgentPipeline:
         self.vision_enabled = VISION_ENABLED if vision_enabled is None else vision_enabled
         self.ros_enabled = ROS_BRIDGE_ENABLED if ros_enabled is None else ros_enabled
         self._auto_start_bridge = ROS_BRIDGE_AUTO_START if auto_start_bridge is None else auto_start_bridge
+        self.barge_in_enabled = FULL_DUPLEX_BARGE_IN_ENABLED if barge_in_enabled is None else barge_in_enabled
+        self.proactive_suggestions_enabled = (
+            PROACTIVE_SUGGESTION_ENABLED
+            if proactive_suggestions_enabled is None
+            else proactive_suggestions_enabled
+        )
+        self.proactive_voice_suggestion = (
+            PROACTIVE_VOICE_SUGGESTION
+            if proactive_voice_suggestion is None
+            else proactive_voice_suggestion
+        )
+        self._barge_in_event = threading.Event()
         self._is_busy = False
         self._busy_depth = 0
         self._busy_owner: Optional[int] = None
@@ -135,6 +160,9 @@ class VoiceAgentPipeline:
             "odom_angular_w": 0.0,
             "battery_pct": 100,
             "last_voice_feedback": "",
+            "barge_in_count": 0,
+            "suggested_questions": [],
+            "last_suggestion": "",
         }
         
         # 1. Khởi tạo Đôi tai (Mic Recorder)
@@ -146,18 +174,23 @@ class VoiceAgentPipeline:
         self.stt = SpeechToText()
         
         # 3. Khởi tạo Não bộ pháp lý (RAG - Vector DB + LLM & Guardrail)
-        print(f"[3/5] 🧠 Đang kích hoạt Não bộ tri thức (Gemini & ChromaDB, Threshold={SIMILARITY_THRESHOLD})...")
+        print(f"[3/5] 🧠 Đang kích hoạt Não bộ tri thức ({LLM_PROVIDER.upper()} & ChromaDB, Threshold={SIMILARITY_THRESHOLD})...")
         self.rag = AdministrativeRAG(similarity_threshold=SIMILARITY_THRESHOLD)
         self.guardrail = GuardrailManager()
         
         # 3b. Khởi tạo Quản lý Phiên đàm thoại Đa lượt & Bộ phát hiện Mơ hồ (Phase 1 & Phase 2)
         print("[3b] 💬 Đang nạp Bộ quản lý Phiên đàm thoại Đa lượt & Phát hiện Mơ hồ...")
-        self.dialogue_mgr = DialogueSessionManager(max_history_turns=5)
-        self.ambiguity_detector = AmbiguityDetector(vector_store=self.rag.vector_store)
+        self.dialogue_mgr = DialogueSessionManager(max_history_turns=5, db_path=session_db_path)
+        self.ambiguity_detector = AmbiguityDetector(
+            vector_store=self.rag.vector_store,
+            similarity_threshold=self.rag.similarity_threshold,
+        )
         
-        # 4. Khởi tạo Khuôn miệng phát âm (TTS - Edge-TTS)
+        # 4. Khởi tạo Khuôn miệng phát âm (TTS - Edge-TTS / Piper Pre-warm)
         print(f"[4/5] 🗣️  Đang thiết lập giọng đọc phát âm ({TTS_VOICE})...")
         self.tts = TextToSpeech(voice=TTS_VOICE)
+        if self.tts_enabled and hasattr(self.tts, "warm_up"):
+            self.tts.warm_up(async_load=True)
         
         # 5. Khởi tạo Mắt thần thị giác (Camera + YOLOv8 + Multimodal VQA)
         self.camera: Optional[VideoCaptureThread] = None
@@ -165,54 +198,38 @@ class VoiceAgentPipeline:
         self.vision_mgr: Optional[VisionContextManager] = None
         
         if self.vision_enabled:
-            print(f"[5/5] 👁️  Đang kích hoạt Mắt thần thị giác (Camera #{CAMERA_INDEX} & YOLOv8n)...")
-            self.camera = VideoCaptureThread(
-                source=CAMERA_INDEX,
-                width=CAMERA_WIDTH,
-                height=CAMERA_HEIGHT
-            )
-            self.detector = ObjectDetector(
-                model_path=YOLO_MODEL_PATH,
-                device=YOLO_DEVICE,
-                imgsz=YOLO_IMGSZ
-            )
-            self.vision_mgr = VisionContextManager(
-                camera=self.camera,
-                detector=self.detector,
-                on_person_detected=self._on_person_detected_callback
-            )
+            try:
+                print(f"[5/5] 👁️  Đang kích hoạt Mắt thần thị giác (Camera #{CAMERA_INDEX} & YOLOv8n)...")
+                self.camera = VideoCaptureThread(
+                    source=CAMERA_INDEX,
+                    width=CAMERA_WIDTH,
+                    height=CAMERA_HEIGHT
+                )
+                self.detector = ObjectDetector(
+                    model_path=YOLO_MODEL_PATH,
+                    device=YOLO_DEVICE,
+                    imgsz=YOLO_IMGSZ
+                )
+                self.vision_mgr = VisionContextManager(
+                    camera=self.camera,
+                    detector=self.detector,
+                    on_person_detected=self._on_person_detected_callback
+                )
+            except Exception as vis_exc:
+                self._disable_vision_safely(f"Lỗi khởi tạo module thị giác ({vis_exc})")
         else:
             print("[5/5] 👁️  Module thị giác: [TẮT]")
 
         # 6. Khởi tạo Cầu nối Giao tiếp Robot ROS 2 IPC (Stage 5)
         try:
             if self.ros_enabled:
-                self.ros_client = ROSBridgeClient(host=ROS_BRIDGE_HOST, port=ROS_BRIDGE_PORT)
-                if self._auto_start_bridge and not self.ros_client.is_bridge_alive():
-                    try:
-                        from src.ros.bridge_server import BridgeServerRunner
-                        self.ros_bridge_runner = BridgeServerRunner(
-                            host="0.0.0.0",
-                            port=ROS_BRIDGE_PORT,
-                            on_telemetry=self._on_ros_telemetry,
-                        )
-                        bound = self.ros_bridge_runner.start()
-                        print(f"[6/6] 🌉 Đã tự khởi chạy Cầu nối ROS 2 IPC Server tại cổng {bound}.")
-                    except Exception as exc:
-                        print(f"[⚠️ ROS BRIDGE] Không thể tự khởi động Bridge Server: {exc}")
-                else:
-                    alive = self.ros_client.is_bridge_alive()
-                    status_str = "ĐÃ KẾT NỐI" if alive else "CHỜ SERVER"
-                    print(f"[6/6] 🌉 Cầu nối ROS 2 IPC ({ROS_BRIDGE_HOST}:{ROS_BRIDGE_PORT}): [{status_str}]")
-                    self.ros_monitor = ROSBridgeMonitor(
-                        host=ROS_BRIDGE_HOST,
-                        port=ROS_BRIDGE_PORT,
-                        on_event=self._on_ros_telemetry,
-                    )
-                    self.ros_monitor.start()
+                self._init_ros_bridge_safely()
 
             if self.vision_mgr is not None:
-                self.vision_mgr.start_monitoring()
+                try:
+                    self.vision_mgr.start_monitoring()
+                except Exception as mon_exc:
+                    self._disable_vision_safely(f"Lỗi khởi động luồng giám sát thị giác ({mon_exc})")
         except Exception:
             self.cleanup()
             raise
@@ -220,6 +237,76 @@ class VoiceAgentPipeline:
         print("=" * 70)
         print("[SUCCESS] Toàn bộ hệ thống Pipeline Đa phương thức đã sẵn sàng phục vụ!")
         print("=" * 70)
+
+    def _disable_vision_safely(self, reason: str) -> None:
+        """Tắt an toàn phân hệ Thị giác khi khởi tạo thất bại để không làm sập Pipeline."""
+        print(f"[⚠️ VISION] {reason}. Tự động tắt Camera/YOLO để tiếp tục chạy.")
+        for comp, method in ((self.vision_mgr, "stop_monitoring"), (self.camera, "stop")):
+            if comp is not None:
+                try:
+                    getattr(comp, method)()
+                except Exception:
+                    pass
+        self.camera = None
+        self.detector = None
+        self.vision_mgr = None
+        self.vision_enabled = False
+
+    def _disable_ros_safely(self, reason: str) -> None:
+        """Tắt an toàn phân hệ ROS 2 Bridge khi khởi tạo thất bại."""
+        print(f"[⚠️ ROS BRIDGE] {reason}. Tiếp tục chạy không có ROS Bridge.")
+        for comp in (self.ros_monitor, self.ros_bridge_runner):
+            if comp is not None:
+                try:
+                    comp.stop()
+                except Exception:
+                    pass
+        self.ros_monitor = None
+        self.ros_bridge_runner = None
+        self.ros_client = None
+        self.ros_enabled = False
+
+    def _init_ros_bridge_safely(self) -> None:
+        """Khởi tạo kết nối hoặc tự chạy ROS 2 IPC Bridge Server với cơ chế suy thoái mềm."""
+        try:
+            self.ros_client = ROSBridgeClient(host=ROS_BRIDGE_HOST, port=ROS_BRIDGE_PORT)
+            start_monitor = False
+            if self._auto_start_bridge and not self.ros_client.is_bridge_alive():
+                try:
+                    from src.ros.bridge_server import BridgeServerRunner
+                    self.ros_bridge_runner = BridgeServerRunner(
+                        host="0.0.0.0",
+                        port=ROS_BRIDGE_PORT,
+                        on_telemetry=self._on_ros_telemetry,
+                    )
+                    bound = self.ros_bridge_runner.start()
+                    print(f"[6/6] 🌉 Đã tự khởi chạy Cầu nối ROS 2 IPC Server tại cổng {bound}.")
+                except Exception as exc:
+                    print(f"[⚠️ ROS BRIDGE] Không thể tự khởi động Bridge Server: {exc}")
+                    if self.ros_bridge_runner is not None:
+                        try:
+                            self.ros_bridge_runner.stop()
+                        except Exception:
+                            pass
+                        self.ros_bridge_runner = None
+                    if self.ros_client.is_bridge_alive():
+                        print(f"[6/6] 🌉 Dùng Cầu nối ROS 2 IPC ngoài đang chạy ({ROS_BRIDGE_HOST}:{ROS_BRIDGE_PORT}).")
+                        start_monitor = True
+            else:
+                alive = self.ros_client.is_bridge_alive()
+                status_str = "ĐÃ KẾT NỐI" if alive else "CHỜ SERVER"
+                print(f"[6/6] 🌉 Cầu nối ROS 2 IPC ({ROS_BRIDGE_HOST}:{ROS_BRIDGE_PORT}): [{status_str}]")
+                start_monitor = True
+
+            if start_monitor:
+                self.ros_monitor = ROSBridgeMonitor(
+                    host=ROS_BRIDGE_HOST,
+                    port=ROS_BRIDGE_PORT,
+                    on_event=self._on_ros_telemetry,
+                )
+                self.ros_monitor.start()
+        except Exception as ros_exc:
+            self._disable_ros_safely(f"Lỗi khởi tạo cầu nối ROS 2 ({ros_exc})")
 
     def _speak_async_feedback(self, message: str):
         """Phát âm thanh phản hồi bất đồng bộ (Voice Feedback khi tới đích / pin yếu)."""
@@ -254,7 +341,13 @@ class VoiceAgentPipeline:
             if self.detector and self.detector.tracker:
                 self.detector.tracker.set_angular_velocity(0.0)
         elif event == "battery_state":
-            pct = int(float(data.get("percentage", 1.0)) * 100)
+            try:
+                raw_pct = float(data.get("percentage", 1.0))
+            except (TypeError, ValueError):
+                raw_pct = 1.0
+            if not math.isfinite(raw_pct):
+                raw_pct = 1.0
+            pct = max(0, min(100, int(round(raw_pct * 100))))
             self.telemetry["battery_pct"] = pct
             if data.get("is_low") and data.get("warning_text"):
                 print(f"\n[🔋 CẢNH BÁO PIN YẾU]: {data['warning_text']}")
@@ -307,6 +400,69 @@ class VoiceAgentPipeline:
         if self.vision_mgr:
             self.vision_mgr.resume_greeting()
 
+    def interrupt_speaking_on_barge_in(self, reason: str = "voice_barge_in") -> float:
+        """
+        Ngắt tức thì âm thanh TTS đang phát (< 50 ms) khi phát hiện người dùng chen ngang
+        (bằng giọng nói VAD/Mic hoặc phím Spacebar trên HUD).
+        """
+        self._barge_in_event.set()
+        if self.tts is not None and hasattr(self.tts, "interrupt"):
+            latency_ms = float(self.tts.interrupt())
+        elif self.tts is not None:
+            latency_ms = float(self.tts.stop())
+        else:
+            latency_ms = 0.0
+
+        self.telemetry["barge_in_count"] = int(self.telemetry.get("barge_in_count", 0)) + 1
+        self.telemetry["status"] = "BARGE_IN_INTERRUPTED"
+        print(f"\n[⚡ BARGE-IN ({reason})] Đã ngắt TTS trong {latency_ms:.2f} ms!")
+        return latency_ms
+
+    def _speak_with_barge_in(self, speak_callable, *args, **kwargs):
+        """
+        Phát TTS kèm luồng giám sát Barge-in (Micro năng lượng cao) khi full-duplex được bật.
+        """
+        self._barge_in_event.clear()
+        monitor_stop = threading.Event()
+        monitor_thread = None
+
+        use_monitor = (
+            self.barge_in_enabled
+            and self.tts_enabled
+            and self.record_mode == "vad"
+            and self.recorder is not None
+            and hasattr(self.recorder, "start_barge_in_monitor")
+        )
+        if use_monitor:
+            try:
+                monitor_thread = self.recorder.start_barge_in_monitor(
+                    on_barge_in=lambda: self.interrupt_speaking_on_barge_in(reason="mic_vad"),
+                    stop_event=monitor_stop,
+                )
+            except Exception as exc:
+                print(f"[!] Không thể khởi chạy mic barge-in monitor: {exc}")
+                monitor_thread = None
+
+        try:
+            return speak_callable(*args, **kwargs)
+        finally:
+            monitor_stop.set()
+            if monitor_thread is not None and monitor_thread.is_alive():
+                monitor_thread.join(timeout=0.3)
+
+    def speak_proactive_suggestions(self, result: Optional[Dict[str, Any]], block: bool = False) -> bool:
+        """
+        Tùy chọn đọc gợi ý câu hỏi tiếp theo bằng giọng nói (mặc định tắt để giữ câu trả lời ngắn gọn).
+        """
+        if not self.tts_enabled or not self.proactive_voice_suggestion or not result:
+            return False
+        suggestions = result.get("suggested_questions") or []
+        if not suggestions or self._barge_in_event.is_set():
+            return False
+        spoken = f"Gợi ý tiếp theo: {suggestions[0]}"
+        self._speak_with_barge_in(self.tts.speak, spoken, block=block)
+        return True
+
     def is_busy(self) -> bool:
         """Kiểm tra an toàn luồng xem hệ thống có đang bận xử lý hay không."""
         with self._state_lock:
@@ -327,8 +483,11 @@ class VoiceAgentPipeline:
             return False
 
     def release_busy(self):
-        """Giải phóng cờ bận an toàn luồng."""
+        """Giải phóng cờ bận an toàn luồng (chỉ luồng sở hữu mới được nhả khóa)."""
+        tid = threading.get_ident()
         with self._state_lock:
+            if not self._is_busy or (self._busy_owner is not None and self._busy_owner != tid):
+                return
             if self._busy_depth > 1:
                 self._busy_depth -= 1
                 return
@@ -507,7 +666,6 @@ class VoiceAgentPipeline:
         """
         # Tạm dừng cơ chế chào chủ động của camera trong lúc xử lý tương tác (và khôi phục đúng trạng thái cũ ở finally)
         was_greeting_paused = self.vision_mgr.greeting_paused if self.vision_mgr else True
-        self.pause_proactive_greeting()
         wait_deadline = time.monotonic() + 10.0
         acquired = False
         while time.monotonic() < wait_deadline:
@@ -516,11 +674,34 @@ class VoiceAgentPipeline:
                 break
             time.sleep(0.02)
         if not acquired:
-            # Nếu vẫn kẹt từ luồng khác quá lâu thì buộc kiểm tra/vào trực tiếp
-            with self._state_lock:
-                self._is_busy = True
-                self._busy_owner = threading.get_ident()
-                self._busy_depth = 1
+            print("[⏳ PIPELINE BUSY] Luồng khác đang giữ khóa bận quá hạn chờ; từ chối ghi đè khóa.")
+            return {
+                "question": question,
+                "effective_question": question,
+                "answer": "Dạ, hệ thống đang xử lý yêu cầu trước đó, Quý khách vui lòng đợi trong giây lát ạ.",
+                "sources": [],
+                "found_in_docs": False,
+                "source_type": "busy",
+                "warning_issued": False,
+                "is_visual": False,
+                "is_clarification": False,
+                "clarification_options": [],
+                "suggested_questions": [],
+                "interrupted": False,
+                "track_id": track_id or 0,
+                "latency": {
+                    "rag_sec": 0.0,
+                    "vision_sec": 0.0,
+                    "tts_sec": 0.0,
+                    "tts_synth_sec": 0.0,
+                    "tts_ttfa_sec": 0.0,
+                    "ttfa_sec": 0.0,
+                    "response_sec": 0.0,
+                    "playback_sec": 0.0,
+                    "total_sec": 0.0,
+                },
+            }
+        self.pause_proactive_greeting()
         self.telemetry["status"] = "THINKING_RAG"
         self.telemetry["last_question"] = question
         start_time = time.time()
@@ -530,6 +711,8 @@ class VoiceAgentPipeline:
         if latest_vis:
             tracked = latest_vis.tracked_persons
             active_ids = [p.track_id for p in tracked] if tracked else []
+            if track_id is not None and track_id not in active_ids:
+                active_ids.append(track_id)
             self.dialogue_mgr.flush_inactive_sessions(active_ids)
             if tracked:
                 sorted_persons = sorted(tracked, key=lambda p: p.area_ratio, reverse=True)
@@ -544,11 +727,15 @@ class VoiceAgentPipeline:
         self.telemetry["pinned_procedure"] = session.slots.procedure_name or "Chưa có"
 
         try:
+            self._barge_in_event.clear()
             effective_question = question
             guard_res = None
             is_visual = False
             is_clarification = False
             clarification_options = []
+            suggested_questions: List[str] = []
+            self.telemetry["suggested_questions"] = []
+            self.telemetry["last_suggestion"] = ""
 
             # 0b. Khẩu lệnh điều khiển Robot (ROS 2 IPC Bridge)
             ros_res = self._try_route_robot_command(question)
@@ -574,6 +761,7 @@ class VoiceAgentPipeline:
                     session.state = SessionState.NORMAL
                     session.pending_clarification = None
                     self.telemetry["clarification_pending"] = False
+                    self.dialogue_mgr.save_session(session)
                 if ros_res.get("intent") == "navigate_to_pose":
                     with self._nav_lock:
                         self._last_nav_dist = None
@@ -671,6 +859,7 @@ class VoiceAgentPipeline:
                             is_clarification = True
                             clarification_options = ambig_res.candidates
                             rag_latency = 0.001
+                            self.dialogue_mgr.save_session(session)
                             print(f"\n[❓ PHÁT HIỆN MƠ HỒ - HỎI LÀM RÕ]:\n{answer}")
 
             already_spoken = False
@@ -716,7 +905,8 @@ class VoiceAgentPipeline:
                                     f"[*] ⚡ Token-to-Speech TTFA: TTS={ttfa}s | Pipeline={first_audio_wall_sec}s"
                                 )
 
-                            stream_res = self.tts.speak_from_token_stream(
+                            stream_res = self._speak_with_barge_in(
+                                self.tts.speak_from_token_stream,
                                 stream_prep["token_stream"](),
                                 on_first_audio_callback=on_stream_first_audio,
                                 block=play_audio,
@@ -725,7 +915,10 @@ class VoiceAgentPipeline:
                             rag_res = stream_prep["finalize"]()
                             if not rag_res.get("answer") and stream_res.get("text"):
                                 rag_res["answer"] = stream_res["text"]
-                            already_spoken = True
+                            already_spoken = bool(
+                                first_audio_wall_sec is not None
+                                or float(stream_res.get("ttfa_sec", 0.0) or 0.0) > 0.0
+                            )
                             tts_synth_latency = float(
                                 stream_res.get("tts_synth_sec", stream_res.get("total_sec", 0.0))
                             )
@@ -740,6 +933,7 @@ class VoiceAgentPipeline:
                         )
                 except Exception as exc:
                     print(f"[❌ RAG ERROR] Lỗi khi truy vấn Não bộ RAG: {exc}")
+                    already_spoken = False
                     rag_latency = round(time.time() - start_time, 2)
                     answer = (
                         "Rất tiếc, hệ thống tra cứu đang gặp gián đoạn kết nối tạm thời. "
@@ -774,6 +968,7 @@ class VoiceAgentPipeline:
                         warning_issued = False
                         is_clarification = True
                         clarification_options = rag_res.get("clarification_options", [])
+                        self.dialogue_mgr.save_session(session)
                         print(f"\n[❓ PHÁT HIỆN MƠ HỒ (LAYER 2 VECTOR ENTROPY) - HỎI LÀM RÕ]:\n{answer}")
                     else:
                         answer = rag_res["answer"]
@@ -785,8 +980,22 @@ class VoiceAgentPipeline:
                         if source_type != "error":
                             session.slots.update_from_query(effective_question)
                             session.add_turn(question=effective_question, answer=answer, source_type=source_type)
+                            if self.proactive_suggestions_enabled:
+                                suggested_questions = self.dialogue_mgr.suggest_next_questions(
+                                    session=session,
+                                    last_question=effective_question,
+                                    answer=answer,
+                                    source_type=source_type,
+                                    max_suggestions=1,
+                                    ros_enabled=self.ros_enabled,
+                                )
+                            else:
+                                suggested_questions = []
                             self.telemetry["dialogue_turn"] = len(session.turns)
                             self.telemetry["pinned_procedure"] = session.slots.procedure_name or "Chưa có"
+                            self.telemetry["suggested_questions"] = suggested_questions
+                            self.telemetry["last_suggestion"] = suggested_questions[0] if suggested_questions else ""
+                            self.dialogue_mgr.save_session(session)
 
                         self.telemetry["rag_sec"] = rag_latency
                         self.telemetry["source_type"] = source_type
@@ -801,6 +1010,8 @@ class VoiceAgentPipeline:
                             print(f"\n[📚 NGUỒN CĂN CỨ]: {', '.join(sources)}")
                         else:
                             print(f"\n[ℹ️ PHẠM VI DỮ LIỆU]: Câu hỏi nằm ngoài cơ sở dữ liệu nội bộ.")
+                        if suggested_questions:
+                            print(f"\n[💡 GỢI Ý TIẾP THEO]: {suggested_questions[0]}")
 
             # 4. Phát âm thanh giọng đọc TTS (nếu chưa phát trực tiếp qua Token-to-Speech Stream)
             if already_spoken:
@@ -821,7 +1032,8 @@ class VoiceAgentPipeline:
                         self.telemetry["ttfa_sec"] = first_audio_wall_sec
                         print(f"[*] ⚡ TTFA (Đến âm thanh đầu tiên): TTS={ttfa}s | Pipeline={first_audio_wall_sec}s")
 
-                    stream_res = self.tts.speak_streaming(
+                    stream_res = self._speak_with_barge_in(
+                        self.tts.speak_streaming,
                         answer,
                         on_first_audio_callback=on_first_audio,
                         block=play_audio,
@@ -850,11 +1062,17 @@ class VoiceAgentPipeline:
                     if play_audio and synth_res["audio_path"] and synth_res["audio_path"].exists():
                         print(f"[🔊 BẮT ĐẦU PHÁT RA LOA] (Sau {response_time}s chuẩn bị)...")
                         t_play = time.time()
-                        self.tts.play(synth_res["audio_path"], block=True)
+                        self._speak_with_barge_in(self.tts.play, synth_res["audio_path"], block=True)
                         tts_playback_duration = round(time.time() - t_play, 2)
             else:
                 response_time = round(time.time() - start_time, 2)
                 self.telemetry["ttfa_sec"] = response_time
+
+            if self.proactive_voice_suggestion and speak and play_audio and suggested_questions:
+                self.speak_proactive_suggestions(
+                    {"suggested_questions": suggested_questions},
+                    block=True,
+                )
 
             total_wall_time = round(time.time() - start_time, 2)
 
@@ -869,6 +1087,8 @@ class VoiceAgentPipeline:
                 "is_visual": is_visual,
                 "is_clarification": is_clarification,
                 "clarification_options": clarification_options,
+                "suggested_questions": suggested_questions,
+                "interrupted": self._barge_in_event.is_set(),
                 "track_id": active_track_id,
                 "latency": {
                     "rag_sec": rag_latency,
@@ -884,7 +1104,12 @@ class VoiceAgentPipeline:
             }
         finally:
             try:
-                self.telemetry["status"] = "STANDBY"
+                if self._barge_in_event.is_set():
+                    self.telemetry["status"] = "BARGE_IN_INTERRUPTED"
+                elif session.state == SessionState.AWAITING_CLARIFICATION:
+                    self.telemetry["status"] = "AWAITING_CLARIFICATION"
+                else:
+                    self.telemetry["status"] = "STANDBY"
             finally:
                 self.release_busy()
             if not was_greeting_paused:
@@ -904,8 +1129,10 @@ class VoiceAgentPipeline:
 
         start_roundtrip = time.time()
         was_greeting_paused = self.vision_mgr.greeting_paused if self.vision_mgr else True
+        if not self.try_acquire_busy(reentrant=True):
+            print("[⏳ PIPELINE BUSY] Hệ thống đang bận xử lý lượt khác, bỏ qua khung âm thanh chồng lấn.")
+            return None
         self.pause_proactive_greeting()
-        self.try_acquire_busy(reentrant=True)
         try:
             # 1. Chuyển giọng nói thành văn bản (STT)
             print("\n[🎧 ĐANG NHẬN DIỆN GIỌNG NÓI] Đưa âm thanh qua Faster-Whisper...")
@@ -978,7 +1205,12 @@ class VoiceAgentPipeline:
 
             return res
         finally:
-            self.telemetry["status"] = "STANDBY"
+            if self._barge_in_event.is_set():
+                self.telemetry["status"] = "BARGE_IN_INTERRUPTED"
+            elif self.telemetry.get("clarification_pending"):
+                self.telemetry["status"] = "AWAITING_CLARIFICATION"
+            else:
+                self.telemetry["status"] = "STANDBY"
             self.release_busy()
             if not was_greeting_paused:
                 self.resume_proactive_greeting()
@@ -1001,6 +1233,7 @@ class VoiceAgentPipeline:
         - Lặp lại cho đến khi người dùng nói 'tạm biệt' hoặc bấm Ctrl+C
         """
         active_mode = (mode or self.record_mode).lower()
+        self.record_mode = active_mode
         mode_label = "Push-to-Talk (Nhấn Enter)" if active_mode == "ptt" else "VAD (Tự động ngắt theo khoảng lặng)"
         
         print("\n" + "=" * 70)
@@ -1008,14 +1241,14 @@ class VoiceAgentPipeline:
         print("  • Để kết thúc, hãy nói: 'Tạm biệt', 'Dừng lại' hoặc bấm [Ctrl + C]")
         print("=" * 70)
 
+        self.pause_proactive_greeting()
         # Chào mừng mở đầu phiên làm việc
         welcome_phrase = "Xin kính chào Quý công dân. Tôi là Trợ lý AI hỗ trợ dịch vụ hành chính công. Quý công dân cần hỗ trợ thủ tục gì hôm nay?"
         print(f"\n[🤖 TRỢ LÝ]: {welcome_phrase}")
         if self.tts_enabled:
-            self.tts.speak(welcome_phrase, block=True)
+            self._speak_with_barge_in(self.tts.speak, welcome_phrase, block=True)
 
         session_count = 0
-        self.pause_proactive_greeting()
         try:
             while True:
                 session_count += 1
@@ -1116,6 +1349,11 @@ class VoiceAgentPipeline:
                 self.tts.stop()
             except Exception:
                 pass
+        if getattr(self, "dialogue_mgr", None):
+            try:
+                self.dialogue_mgr.close()
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":
@@ -1133,9 +1371,14 @@ if __name__ == "__main__":
         if str(PROTOTYPE_DIR) not in sys.path:
             sys.path.insert(0, str(PROTOTYPE_DIR))
         from dev_mode import run_dev_dashboard
-        run_dev_dashboard(tts_enabled=tts_enabled)
+        run_dev_dashboard(tts_enabled=tts_enabled, vision_enabled=vision_enabled)
     else:
-        pipeline = VoiceAgentPipeline(record_mode="ptt", tts_enabled=tts_enabled, vision_enabled=vision_enabled)
+        pipeline = VoiceAgentPipeline(
+            record_mode="ptt",
+            tts_enabled=tts_enabled,
+            vision_enabled=vision_enabled,
+            session_db_path=SESSION_DB_PATH,
+        )
         try:
             if args.mode == "ptt":
                 pipeline.run_interactive_voice(mode="ptt")

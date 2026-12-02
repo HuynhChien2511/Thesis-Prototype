@@ -36,6 +36,10 @@ from src.ros.ws_client import StdlibWebSocketClient, build_candidate_bridge_urls
 try:
     import rclpy
     from rclpy.action import ActionClient
+    try:
+        from rclpy.executors import ExternalShutdownException
+    except Exception:
+        ExternalShutdownException = None
     from rclpy.node import Node
     from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
     from geometry_msgs.msg import PoseWithCovarianceStamped, Twist, TwistStamped
@@ -44,9 +48,15 @@ try:
     from std_msgs.msg import Bool
     from nav2_msgs.action import NavigateToPose
     HAS_ROS2 = True
+    _SHUTDOWN_EXCEPTIONS = (
+        (KeyboardInterrupt, ExternalShutdownException)
+        if ExternalShutdownException is not None
+        else (KeyboardInterrupt,)
+    )
 except ImportError as import_err:
     HAS_ROS2 = False
     _ROS2_IMPORT_ERROR = str(import_err)
+    _SHUTDOWN_EXCEPTIONS = (KeyboardInterrupt,)
 
 
 if HAS_ROS2:
@@ -954,24 +964,35 @@ def main() -> None:
     args = parser.parse_args()
 
     rclpy.init()
-    node = AIVoiceIPCBridgeNode(
-        bridge_host=args.host,
-        bridge_port=args.port,
-        cmd_vel_type=args.cmd_vel_type,
-        cmd_vel_topic=args.cmd_vel_topic,
-        spawn_x=args.spawn_x,
-        spawn_y=args.spawn_y,
-        spawn_yaw=args.spawn_yaw,
-        auto_init_pose=not args.no_auto_init_pose,
-    )
+    node: Optional[AIVoiceIPCBridgeNode] = None
     try:
+        node = AIVoiceIPCBridgeNode(
+            bridge_host=args.host,
+            bridge_port=args.port,
+            cmd_vel_type=args.cmd_vel_type,
+            cmd_vel_topic=args.cmd_vel_topic,
+            spawn_x=args.spawn_x,
+            spawn_y=args.spawn_y,
+            spawn_yaw=args.spawn_yaw,
+            auto_init_pose=not args.no_auto_init_pose,
+        )
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except _SHUTDOWN_EXCEPTIONS:
         pass
     finally:
-        node.shutdown()
-        node.destroy_node()
-        rclpy.shutdown()
+        if node is not None:
+            try:
+                node.shutdown()
+            except Exception:
+                pass
+            try:
+                node.destroy_node()
+            except Exception:
+                pass
+        if hasattr(rclpy, "try_shutdown"):
+            rclpy.try_shutdown()
+        elif rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":

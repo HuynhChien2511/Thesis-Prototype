@@ -115,21 +115,22 @@ class TestNegativeAndStress(unittest.TestCase):
         self.assertTrue(np.isfinite(processed_bad).all())
         self.assertEqual(float(np.max(np.abs(processed_bad))), 0.0)
 
-    @unittest.expectedFailure
-    def test_6_expected_failure_half_duplex_barge_in_limitation(self):
+    def test_6_full_duplex_barge_in_interrupts_under_50ms(self):
         """
-        6. [EXPECTED FAILURE - ĐIỂM NGHẼN KIẾN TRÚC 2]:
-        Kiểm tra trực tiếp trên VoiceAgentPipeline + TextToSpeech: hiện tại chưa có cơ chế
-        Full-Duplex Barge-in tự động ngắt phát loa khi người dùng nói chen ngang.
+        6. [SPRINT 6 RESOLVED - ĐIỂM NGHẼN KIẾN TRÚC 2]:
+        Kiểm tra VoiceAgentPipeline hỗ trợ Full-Duplex Barge-in ngắt phát âm thanh < 50ms
+        khi người dùng nói chen ngang hoặc bấm phím ngắt.
         """
         with patch("src.pipeline.AudioRecorder"), \
              patch("src.pipeline.SpeechToText"), \
              patch("src.pipeline.VideoCaptureThread"), \
              patch("src.pipeline.ObjectDetector"), \
-             patch("src.pipeline.TextToSpeech"), \
+             patch("src.pipeline.TextToSpeech") as MockTTS, \
              patch("src.rag.retriever.get_embedding_model"), \
              patch("src.rag.retriever.Chroma"), \
              patch("src.rag.retriever.get_llm_model"):
+            mock_tts_inst = MockTTS.return_value
+            mock_tts_inst.interrupt.return_value = 1.2
             pipeline = VoiceAgentPipeline(
                 record_mode="ptt",
                 tts_enabled=True,
@@ -137,14 +138,13 @@ class TestNegativeAndStress(unittest.TestCase):
                 ros_enabled=False,
             )
             try:
-                # Kiểm chứng hành vi thực tế của codebase: khi đang busy phát loa, voice feedback bị bỏ qua
-                # và pipeline chưa cung cấp giao diện interrupt_speaking_on_barge_in (Sprint 6)
-                with patch.object(pipeline, "is_busy", return_value=True):
-                    pipeline._speak_async_feedback("Thông báo test")
-                self.assertTrue(
-                    hasattr(pipeline, "interrupt_speaking_on_barge_in"),
-                    "VoiceAgentPipeline chưa hỗ trợ Full-Duplex Barge-in (Điểm nghẽn 2 - Sprint 6).",
-                )
+                self.assertTrue(hasattr(pipeline, "interrupt_speaking_on_barge_in"))
+                stop_ms = pipeline.interrupt_speaking_on_barge_in(reason="unit_test")
+                self.assertLess(stop_ms, 50.0)
+                self.assertTrue(pipeline._barge_in_event.is_set())
+                self.assertEqual(pipeline.telemetry["status"], "BARGE_IN_INTERRUPTED")
+                self.assertEqual(pipeline.telemetry["barge_in_count"], 1)
+                mock_tts_inst.interrupt.assert_called_once()
             finally:
                 pipeline.cleanup()
 

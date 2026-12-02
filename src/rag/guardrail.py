@@ -32,7 +32,7 @@ class GuardrailManager:
         # 2. Danh sách ngôn từ thô tục / xúc phạm (Profanity / Toxicity)
         # Bao gồm viết tắt và tiếng lóng phổ biến (tránh khớp nhầm từ hợp lệ như "đc", "tai biến", "diễn biến")
         self.profanity_patterns = [
-            r"\b(đ[ụịm]|đm|đcm|đmm|đé[o0]|vcl|vkl|vl|cl|đb|cc)\b",
+            r"\b(đ[ụịm]|đm|đcm|đmm|đé[o0]|vcl|vkl|vl|cl|đb)\b",
             r"\b(địt\s*(mẹ|me|cụ|ba)?|đụ\s*(má|ma|mẹ)?|đậu\s*má|đậu\s*phộng)\b",
             r"\b(ngu\s*(vl|vcl|như\s*chó|ngốc|xuẩn|đần)?|đồ\s*ngu|con\s*ngu|thằng\s*ngu)\b",
             r"\b(chó\s*chết|óc\s*chó|thằng\s*khùng|con\s*khùng|thằng\s*điên|con\s*điên|dở\s*hơi)\b",

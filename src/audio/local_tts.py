@@ -11,6 +11,7 @@ Không phụ thuộc internet, độ trễ thời gian thực (RTF < 0.1s trên 
 import os
 import sys
 import time
+import threading
 import subprocess
 import shutil
 from pathlib import Path
@@ -130,19 +131,42 @@ class LocalTTSEngine:
         self.model_path = Path(model_path) if model_path else DEFAULT_PIPER_ONNX
         self.config_path = Path(config_path) if config_path else DEFAULT_PIPER_JSON
         self._piper_voice = None
+        self._piper_lock = threading.Lock()
+        self._warm_thread: Optional[threading.Thread] = None
         self.piper_available = self._check_piper_availability()
         self.sapi_available = self._check_sapi_availability()
 
     def _get_piper_voice(self):
-        """Khởi tạo và giữ bộ nhớ đệm (cache) cho PiperVoice model để đạt tốc độ RTF < 0.1s."""
-        if self._piper_voice is None:
-            try:
-                from piper.voice import PiperVoice
-                if self.model_path.exists() and self.config_path.exists():
-                    self._piper_voice = PiperVoice.load(str(self.model_path), config_path=str(self.config_path))
-            except Exception as e:
-                print(f"[!] Không thể nạp mô hình PiperVoice: {e}")
-        return self._piper_voice
+        """Khởi tạo và giữ bộ nhớ đệm (cache) cho PiperVoice model để đạt tốc độ RTF < 0.1s (Thread-safe)."""
+        if self._piper_voice is not None:
+            return self._piper_voice
+        with self._piper_lock:
+            if self._piper_voice is None:
+                try:
+                    from piper.voice import PiperVoice
+                    if self.model_path.exists() and self.config_path.exists():
+                        self._piper_voice = PiperVoice.load(str(self.model_path), config_path=str(self.config_path))
+                except Exception as e:
+                    print(f"[!] Không thể nạp mô hình PiperVoice: {e}")
+            return self._piper_voice
+
+    def warm_up(self, async_load: bool = True) -> bool:
+        """Nạp trước mô hình Piper ONNX vào RAM để triệt tiêu độ trễ cold-start ở câu nói đầu tiên."""
+        if not self._check_piper_availability():
+            return False
+        if self._piper_voice is not None:
+            return True
+        if async_load:
+            if self._warm_thread is not None and self._warm_thread.is_alive():
+                return True
+            self._warm_thread = threading.Thread(
+                target=self._get_piper_voice,
+                daemon=True,
+                name="PiperPrewarmThread",
+            )
+            self._warm_thread.start()
+            return True
+        return self._get_piper_voice() is not None
 
     def _check_piper_availability(self) -> bool:
         """Kiểm tra xem mô hình Piper ONNX tiếng Việt và công cụ Piper có sẵn sàng không."""

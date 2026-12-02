@@ -5,7 +5,7 @@ Chạy tăng tốc trên GPU NVIDIA (CUDA) với cơ chế tự động Fallback
 import sys
 import time
 from pathlib import Path
-from typing import Union, Dict, Any
+from typing import Union, Dict, Any, Optional
 
 # Thêm thư mục prototype vào sys.path
 PROTOTYPE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -59,7 +59,7 @@ class SpeechToText:
         self.compute_type = compute_type
         self.model = self._load_model()
 
-    def _load_model(self) -> WhisperModel:
+    def _load_model(self) -> Optional[WhisperModel]:
         """Tải mô hình Faster-Whisper với cơ chế Fallback an toàn."""
         print(f"[*] Đang nạp mô hình Whisper '{self.model_name}' trên thiết bị '{self.device}' ({self.compute_type})...")
         try:
@@ -76,13 +76,18 @@ class SpeechToText:
             print("[*] Đang tự động chuyển sang chế độ CPU (compute_type='int8')...")
             self.device = "cpu"
             self.compute_type = "int8"
-            model = WhisperModel(
-                self.model_name,
-                device="cpu",
-                compute_type="int8"
-            )
-            print("[SUCCESS] Đã nạp thành công mô hình Whisper trên CPU.")
-            return model
+            try:
+                model = WhisperModel(
+                    self.model_name,
+                    device="cpu",
+                    compute_type="int8"
+                )
+                print("[SUCCESS] Đã nạp thành công mô hình Whisper trên CPU.")
+                return model
+            except Exception as cpu_err:
+                print(f"[❌ STT ERROR] Không thể nạp mô hình Whisper kể cả trên CPU: {cpu_err}")
+                print("[⚠️ STT] Hệ thống vẫn khởi động ở chế độ Văn bản / Điều khiển; vui lòng kiểm tra model Whisper nếu cần thu âm.")
+                return None
 
     def transcribe(self, audio_input: Union[str, Path, np.ndarray]) -> Dict[str, Any]:
         """
@@ -106,25 +111,66 @@ class SpeechToText:
                     "duration_sec": 0.0
                 }
 
-        # Gợi ý ngữ cảnh chuyên ngành hành chính công để Whisper nhận diện chuẩn xác thuật ngữ
-        admin_prompt = "Hệ thống trợ lý dịch vụ hành chính công: căn cước, căn cước công dân, CCCD, tạm trú, thường trú, kết hôn, khai sinh, VNeID, UBND."
+        if self.model is None:
+            print("[❌ STT ERROR] Mô hình Whisper chưa được nạp, không thể nhận diện giọng nói.")
+            return {
+                "text": "",
+                "language": "vi",
+                "probability": 0.0,
+                "latency_sec": 0.0,
+                "duration_sec": duration_sec
+            }
 
-        # Gọi Faster-Whisper giải mã âm thanh
+        # Prompt ngắn gọn tránh Whisper bịa lặp lại danh sách từ khóa khi gặp khoảng lặng/nhiễu
+        admin_prompt = "Hỏi đáp thủ tục hành chính tại UBND về căn cước, VNeID."
+
+        # Gọi Faster-Whisper giải mã âm thanh (tắt condition_on_previous_text & bật ngưỡng chống hallucination)
         segments, info = self.model.transcribe(
             audio_input,
             language="vi",
             task="transcribe",
             initial_prompt=admin_prompt,
             beam_size=5,
-            vad_filter=True, # Lọc bỏ khoảng lặng nhưng giữ đệm an toàn không cắt nuốt từ
+            condition_on_previous_text=False,
+            hallucination_silence_threshold=0.8,
+            vad_filter=True,
             vad_parameters=dict(
-                min_silence_duration_ms=800,
-                speech_pad_ms=400
-            )
+                threshold=0.5,
+                min_silence_duration_ms=600,
+                speech_pad_ms=300,
+            ),
         )
 
-        # Ghép các phân đoạn text
-        text_segments = [seg.text.strip() for seg in segments]
+        # Lọc bỏ phân đoạn không có tiếng nói thực hoặc bịa lặp lại initial_prompt / câu YouTube rác
+        hallucination_markers = (
+            "subscribe",
+            "đăng ký kênh",
+            "đăng kí kênh",
+            "đăng kí cho kênh",
+            "đăng ký cho kênh",
+            "ủng hộ kênh",
+            "cảm ơn các bạn đã theo dõi",
+            "lalaschool",
+            "ghiền mì gõ",
+        )
+        prompt_lower = admin_prompt.lower().strip(" .,!?")
+        text_segments = []
+        for seg in segments:
+            seg_text = (getattr(seg, "text", "") or "").strip()
+            if not seg_text:
+                continue
+            raw_no_speech = getattr(seg, "no_speech_prob", None)
+            raw_logprob = getattr(seg, "avg_logprob", None)
+            no_speech_prob = float(raw_no_speech) if isinstance(raw_no_speech, (int, float)) else 0.0
+            avg_logprob = float(raw_logprob) if isinstance(raw_logprob, (int, float)) else 0.0
+            if no_speech_prob > 0.65 or avg_logprob < -1.1:
+                continue
+            lower_seg = seg_text.lower().strip(" .,!?")
+            if lower_seg and lower_seg == prompt_lower:
+                continue
+            if any(m in lower_seg for m in hallucination_markers):
+                continue
+            text_segments.append(seg_text)
         full_text = " ".join(text_segments).strip()
 
         # Chuẩn hóa viết hoa chữ cái đầu và xóa dấu chấm thừa ở cuối

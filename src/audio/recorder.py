@@ -10,7 +10,7 @@ import sys
 import time
 import threading
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional, Tuple
 
 # Thêm thư mục prototype vào sys.path
 PROTOTYPE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -22,6 +22,10 @@ import sounddevice as sd
 import wave
 
 from src.config import AUDIO_SAMPLE_RATE, AUDIO_CHANNELS, DATA_DIR
+try:
+    from src.config import AUDIO_INPUT_DEVICE
+except ImportError:
+    AUDIO_INPUT_DEVICE = None
 
 LAST_RECORDING_PATH = DATA_DIR / "last_recording.wav"
 
@@ -35,15 +39,39 @@ if sys.stdout.encoding != 'utf-8':
 
 
 class AudioRecorder:
-    def __init__(self, sample_rate: int = AUDIO_SAMPLE_RATE, channels: int = AUDIO_CHANNELS):
+    def __init__(
+        self,
+        sample_rate: int = AUDIO_SAMPLE_RATE,
+        channels: int = AUDIO_CHANNELS,
+        input_device: Optional[str] = AUDIO_INPUT_DEVICE,
+    ):
         self.sample_rate = sample_rate
         self.channels = channels
+        self.input_device = input_device
+
+    def _resolve_input_device(self) -> Optional[int]:
+        """Giải mã AUDIO_INPUT_DEVICE (số index hoặc tên thiết bị) sang device index của sounddevice."""
+        spec = self.input_device
+        if spec is None or str(spec).strip() == "":
+            return None
+        spec_str = str(spec).strip()
+        if spec_str.isdigit():
+            return int(spec_str)
+        try:
+            devices = sd.query_devices()
+            spec_lower = spec_str.lower()
+            for idx, dev in enumerate(devices):
+                if int(dev.get("max_input_channels", 0)) > 0 and spec_lower in str(dev.get("name", "")).lower():
+                    return idx
+        except Exception:
+            pass
+        return None
 
     def post_process_audio(self, raw_audio: np.ndarray, save_last: bool = True) -> np.ndarray:
         """
         Tiền xử lý âm thanh trước khi đưa vào Whisper:
-        1. Đo âm lượng gốc
-        2. Tự động khuếch đại (Peak Normalization) lên mức 0.95
+        1. Đo âm lượng gốc (dùng phân vị 99.5% để 1 tiếng click phím không làm tụt gain giọng nói)
+        2. Tự động khuếch đại (Peak Normalization) lên mức 0.95 và kẹp chống méo
         3. Chèn 0.3s đệm ở đầu và đuôi (Audio Padding) chống nuốt chữ
         4. Ghi đè file last_recording.wav để người dùng nghe lại
         """
@@ -53,17 +81,20 @@ class AudioRecorder:
         if not np.all(np.isfinite(raw_audio)):
             raw_audio = np.nan_to_num(raw_audio, nan=0.0, posinf=0.0, neginf=0.0)
 
-        peak = float(np.max(np.abs(raw_audio)))
+        abs_audio = np.abs(raw_audio)
+        peak = float(np.max(abs_audio))
+        robust_peak = float(np.percentile(abs_audio, 99.5)) if len(abs_audio) >= 20 else peak
+        ref_peak = robust_peak if robust_peak >= 0.005 else peak
         
         # 1. Khuếch đại âm lượng nếu có tiếng nói (giới hạn trần x8 để tránh bùng nổ nhiễu)
         MIN_PEAK_THRESHOLD = 0.01
         MAX_GAIN_FACTOR = 8.0
 
-        if peak >= MIN_PEAK_THRESHOLD:
-            gain_factor = min(0.95 / peak, MAX_GAIN_FACTOR)
-            normalized_audio = raw_audio * gain_factor
-            target_peak = peak * gain_factor
-            print(f"[*] Âm lượng mic gốc: {peak*100:.1f}% -> Đã khuếch đại lên {target_peak*100:.1f}% (x{gain_factor:.1f})")
+        if ref_peak >= MIN_PEAK_THRESHOLD:
+            gain_factor = min(0.95 / ref_peak, MAX_GAIN_FACTOR)
+            normalized_audio = np.clip(raw_audio * gain_factor, -0.98, 0.98)
+            target_peak = float(np.max(np.abs(normalized_audio)))
+            print(f"[*] Âm lượng mic gốc: {ref_peak*100:.1f}% -> Đã khuếch đại lên {target_peak*100:.1f}% (x{gain_factor:.1f})")
         else:
             print("[⚠️ CẢNH BÁO] Âm thanh thu được quá nhỏ hoặc micro không bắt được tiếng.")
             normalized_audio = raw_audio
@@ -97,16 +128,25 @@ class AudioRecorder:
             if is_recording.is_set():
                 frames.append(indata.copy())
 
-        stream = sd.InputStream(
-            samplerate=self.sample_rate,
-            channels=self.channels,
-            dtype="float32",
-            callback=audio_callback
-        )
+        try:
+            stream = sd.InputStream(
+                samplerate=self.sample_rate,
+                channels=self.channels,
+                dtype="float32",
+                device=self._resolve_input_device(),
+                callback=audio_callback
+            )
 
-        with stream:
-            input()
-            is_recording.clear()
+            with stream:
+                try:
+                    input()
+                finally:
+                    is_recording.clear()
+        except (KeyboardInterrupt, EOFError):
+            raise
+        except Exception as e:
+            print(f"[❌ MICROPHONE ERROR] Không thể mở thiết bị thu âm: {e}")
+            return np.array([], dtype=np.float32)
 
         print("[⏹️ KẾT THÚC THU ÂM] Đang xử lý âm thanh...")
         
@@ -139,7 +179,12 @@ class AudioRecorder:
         start_time = time.monotonic()
 
         try:
-            with sd.InputStream(samplerate=self.sample_rate, channels=self.channels, dtype="float32") as stream:
+            with sd.InputStream(
+                samplerate=self.sample_rate,
+                channels=self.channels,
+                dtype="float32",
+                device=self._resolve_input_device(),
+            ) as stream:
                 # 1. Hiệu chuẩn tiếng ồn nền phòng (Ambient Noise Calibration) trong 300ms
                 calib_energies = []
                 for _ in range(3):
@@ -215,18 +260,20 @@ class AudioRecorder:
         frames: List[np.ndarray] = []
         ambient_rms_vals: List[float] = []
         speech_started = False
-        silence_timer = 0.0
         effective_threshold = energy_threshold
         start_time = time.monotonic()
+        last_voice_ts = start_time
 
         try:
             with sd.InputStream(
                 samplerate=self.sample_rate,
                 channels=self.channels,
                 dtype="float32",
+                device=self._resolve_input_device(),
             ) as stream:
                 while not stop_event.is_set() and (time.monotonic() - start_time) < max_duration:
                     data, _ = stream.read(chunk_samples)
+                    now_m = time.monotonic()
                     chunk_mono = np.mean(data, axis=1) if data.ndim > 1 else data.flatten()
                     if not np.all(np.isfinite(chunk_mono)):
                         chunk_mono = np.nan_to_num(chunk_mono, nan=0.0, posinf=0.0, neginf=0.0)
@@ -242,10 +289,9 @@ class AudioRecorder:
 
                     if rms >= effective_threshold:
                         speech_started = True
-                        silence_timer = 0.0
+                        last_voice_ts = now_m
                     elif speech_started:
-                        silence_timer += chunk_duration
-                        if silence_duration > 0 and silence_timer >= silence_duration:
+                        if silence_duration > 0 and (now_m - last_voice_ts) >= silence_duration:
                             break
         except Exception as e:
             print(f"[❌ MICROPHONE ERROR] Không thể mở thiết bị thu âm: {e}")
@@ -257,7 +303,66 @@ class AudioRecorder:
 
         raw_conc = np.concatenate(frames, axis=0)
         raw_audio = np.mean(raw_conc, axis=1) if raw_conc.ndim > 1 else raw_conc.flatten()
+        if not speech_started and stop_event.is_set():
+            clean_probe = np.nan_to_num(raw_audio, nan=0.0, posinf=0.0, neginf=0.0)
+            if float(np.max(np.abs(clean_probe))) < energy_threshold:
+                return np.array([], dtype=np.float32)
         return self.post_process_audio(raw_audio.astype(np.float32), save_last=True)
+
+    @staticmethod
+    def detect_barge_in_rms(chunk: np.ndarray, threshold: float = 0.045) -> Tuple[bool, float]:
+        """Tính mức năng lượng RMS an toàn (lọc NaN/Inf) để phát hiện giọng nói chen ngang (Voice Barge-in)."""
+        if chunk is None or chunk.size == 0:
+            return False, 0.0
+        mono = np.mean(chunk, axis=1) if chunk.ndim > 1 else chunk.flatten()
+        if not np.all(np.isfinite(mono)):
+            mono = np.nan_to_num(mono, nan=0.0, posinf=0.0, neginf=0.0)
+        rms = float(np.sqrt(np.mean(mono.astype(np.float32) ** 2)))
+        return rms >= threshold, rms
+
+    def start_barge_in_monitor(
+        self,
+        on_barge_in,
+        stop_event: threading.Event,
+        energy_threshold: float = 0.045,
+        trigger_chunks: int = 2,
+        grace_sec: float = 0.25,
+    ) -> threading.Thread:
+        """
+        Mở luồng giám sát micro song công (Full-Duplex Barge-in Monitor) trong lúc loa đang phát:
+        - Bỏ qua khoảng grace_sec đầu tiên + dùng ngưỡng nâng cao (trigger_chunks liên tiếp) để chống vọng loa.
+        - Khi người dân cất tiếng nói rõ, gọi on_barge_in() để ngắt loa < 50ms.
+        """
+        def _monitor_worker():
+            chunk_samples = max(1, int(self.sample_rate * 0.08))
+            t_start = time.monotonic()
+            consecutive_hits = 0
+            try:
+                with sd.InputStream(
+                    samplerate=self.sample_rate,
+                    channels=self.channels,
+                    dtype="float32",
+                    device=self._resolve_input_device(),
+                ) as stream:
+                    while not stop_event.is_set():
+                        data, _ = stream.read(chunk_samples)
+                        if (time.monotonic() - t_start) < grace_sec:
+                            continue
+                        hit, _ = self.detect_barge_in_rms(data, threshold=energy_threshold)
+                        if hit:
+                            consecutive_hits += 1
+                            if consecutive_hits >= trigger_chunks:
+                                on_barge_in()
+                                break
+                        else:
+                            consecutive_hits = 0
+            except Exception as exc:
+                if not stop_event.is_set():
+                    print(f"[!] Barge-in monitor tạm dừng do lỗi thiết bị mic: {exc}")
+
+        t = threading.Thread(target=_monitor_worker, daemon=True, name="BargeInMonitorThread")
+        t.start()
+        return t
 
     def save_wav(self, audio_data: np.ndarray, file_path: Path):
         """Lưu mảng numpy float32 thành file WAV 16-bit PCM."""

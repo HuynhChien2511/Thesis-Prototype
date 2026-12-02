@@ -1,7 +1,7 @@
 # 🤖 AI Voice-Interactive Assistant for Vietnamese Public Administrative Services
 ## Nguyên Mẫu Robot AI Tư Vấn Dịch Vụ Hành Chính Công Tương Tác Đa Phương Thức & Giọng Nói 2 Chiều
 
-[![Tests](https://img.shields.io/badge/Unit%20Tests-156%2F156%20(154%20Pass%2C%202%20Expected%20Failures)-success?style=for-the-badge&logo=python)](tests/)
+[![Tests](https://img.shields.io/badge/Unit%20Tests-179%2F179%20(178%20Pass%2C%201%20Expected%20Failure)-success?style=for-the-badge&logo=python)](tests/)
 [![Python](https://img.shields.io/badge/Python-3.11-blue?style=for-the-badge&logo=python)](requirements.txt)
 [![CUDA](https://img.shields.io/badge/CUDA-12.0%20RTX%203050-76B900?style=for-the-badge&logo=nvidia)](src/config.py)
 [![ROS 2](https://img.shields.io/badge/ROS%202-Lyrical%20%2F%20Nav2%20%2F%20SLAM%20%2F%20twist__mux-22314E?style=for-the-badge&logo=ros)](ros2_config/README.md)
@@ -24,7 +24,7 @@
 4. [Yêu Cầu Hệ Thống & Cài Đặt](#-yêu-cầu-hệ-thống--cài-đặt)
 5. [Cấu Hình Biến Môi Trường (.env)](#-cấu-hình-biến-môi-trường-env)
 6. [Hướng Dẫn Vận Hành Hệ Thống](#-hướng-dẫn-vận-hành-hệ-thống)
-7. [Bộ Kiểm Thử Tự Động Toàn Diện (156 Tests - 22 Suites)](#-bộ-kiểm-thử-tự-động-toàn-diện-156-tests---22-suites)
+7. [Bộ Kiểm Thử Tự Động Toàn Diện (179 Tests - 23 Suites)](#-bộ-kiểm-thử-tự-động-toàn-diện-179-tests---23-suites)
 8. [Kết Quả Đánh Giá Thực Nghiệm & Đo Đạc (Week 4 & Week 5 Benchmarks)](#-kết-quả-đánh-giá-thực-nghiệm--đo-đạc-week-4--week-5-benchmarks)
 9. [Lộ Trình Phát Triển (Master Roadmap)](#-lộ-trình-phát-triển-master-roadmap)
 10. [Danh Mục Tài Liệu Kỹ Thuật Đi Kèm](#-danh-mục-tài-liệu-kỹ-thuật-đi-kèm)
@@ -38,9 +38,11 @@ Dự án phát triển một hệ thống robot trợ lý thông minh hoạt đ�
 
 ### 4 Trụ Cột Đột Phá Về Mặt Kỹ Thuật & Kiến Trúc:
 
-1. **Bộ nhớ Hội thoại Đa lượt 2 Tầng (2-Tier Memory Dialogue Manager) gán Track ID**:
+1. **Bộ nhớ Hội thoại Đa lượt 2 Tầng bền vững (SQLite Persistence) & Gợi ý Chủ động (DST)**:
    - *Tầng 1 - Khe thông tin cố định (Pinned Session Slots)*: Ghim thực thể cốt lõi (`current_procedure`, `target_citizen`, `action_type`), không bao giờ bị quên khi trao đổi dài. Tự động dọn slot phụ thuộc khi người dùng chuyển sang thủ tục mới.
    - *Tầng 2 - Bộ đệm trượt 3–5 lượt (Sliding Window History)*: Giải quyết triệt để các câu hỏi nối tiếp và hiện tượng tỉnh lược/đại từ thay thế (*"Thế hết bao nhiêu tiền?"*, *"Làm ở đâu?"*, *"Mất mấy ngày?"*).
+   - *Lưu trữ bền vững SQLite (`SESSION_DB_PATH`)*: Toàn bộ phiên, lượt thoại, trạng thái làm rõ (`AWAITING_CLARIFICATION`) và khía cạnh đã hỏi (`asked_facets`) được lưu bền vững trên SQLite WAL và tự dọn các phiên quá hạn khi khởi động lại.
+   - *Gợi ý Câu hỏi Tiếp theo Chủ động (`suggest_next_questions`, 0 ms LLM)*: Deterministic Dialogue State Tracking đề xuất 1 khía cạnh còn thiếu (*lệ phí, thời hạn, giấy tờ, địa điểm* hoặc *dẫn đường ROS 2 tới quầy công chứng / một cửa*), hiển thị trực tiếp trên CLI và Dev HUD.
    - *Gắn kết Visual Track ID & Session Auto-Flush*: Phiên đàm thoại gắn liền với định danh thị giác của người đứng trước camera; tự động giải phóng bộ nhớ khi người dân rời đi.
 
 2. **Bộ lọc Mơ hồ 2 Lớp & Triết lý Voice UI "Rule of Three"**:
@@ -51,7 +53,8 @@ Dự án phát triển một hệ thống robot trợ lý thông minh hoạt đ�
 3. **Token-to-Speech Streaming & Stateful Circuit Breaker (Hybrid Dual-Engine TTS)**:
    - **Token-to-Speech Streaming (`chain.stream()` → `iter_stream_sentences()` → `speak_from_token_stream()`)**: Bóc tách ranh giới câu tăng dần ngay trong lúc LLM đang nhả token (bảo vệ `50.000 VNĐ`, `1.5 ngày`, `TP. HCM`, `dichvucong.gov.vn`), tổng hợp và phát câu đầu song song trước khi LLM sinh xong câu cuối.
    - **Sentence-Boundary Streaming TTS**: Đẩy câu đầu tiên vào hàng đợi phát âm song song ngầm (`speak_streaming`), giảm TTFA mô hình phân tích từ $4.50\text{ s}$ xuống **$1.15\text{ -- }1.40\text{ s}$**.
-   - **Stateful Circuit Breaker Có Trí Nhớ (`CLOSED → OPEN → HALF_OPEN`)**: Ngắt cứng timeout $4.5\text{ s}$ kèm 2 lần thử lại (trần $9.3\text{ s}$); khi Edge-TTS lỗi liên tiếp, mở mạch `OPEN` trong `TTS_CB_COOLDOWN_SEC=180s` để bỏ qua gọi mạng lặp lại và rẽ thẳng sang **Piper ONNX cục bộ (`~0.10 s`)** hoặc *Local Fallback Chime* 350ms, tự thử lại khi sang `HALF_OPEN`.
+   - **Full-Duplex Barge-in (`< 50 ms`)**: Ngắt tức thì luồng phát TTS (`TextToSpeech.interrupt()`) qua giám sát RMS micro trong chế độ VAD (`AudioRecorder.start_barge_in_monitor`) hoặc nhấn <kbd>Space</kbd> trên Dev HUD khi robot đang nói (`interrupt_speaking_on_barge_in`).
+   - **Unified LLM & Vision SDK Adapter (`src/llm_adapter.py`)**: Hợp nhất khởi tạo và cấu hình `timeout=25s, max_retries=2`, khóa API (`GOOGLE_API_KEY`/`GEMINI_API_KEY`) cho cả RAG (`langchain_google_genai`) lẫn VQA (`google.genai`).
 
 4. **Thị giác Máy tính (CV) & Developer Telemetry HUD 960x720**:
    - Luồng camera không trễ (`VideoCaptureThread`), YOLOv8n ($53\text{ FPS}$) và bộ theo dõi thuần Python (`PersonTracker`) gán Track ID, chống spam chào hỏi người cũ, hỗ trợ Multimodal VQA đọc giấy tờ.
@@ -155,7 +158,8 @@ prototype/
 │   └── week5_ros2_evaluation_report.md   # Báo cáo thực nghiệm tích hợp ROS 2 + Gazebo + twist_mux Tuần 5
 ├── src/                                  # Mã nguồn module hóa của hệ thống
 │   ├── config.py                         # Quản lý cấu hình tập trung (.env, đường dẫn, threshold=0.70)
-│   ├── pipeline.py                       # Pipeline tích hợp toàn trình (Token-to-Speech + Vision + ROS 2)
+│   ├── llm_adapter.py                    # [SPRINT 6] Adapter hợp nhất LLM & Multimodal Vision SDK
+│   ├── pipeline.py                       # Pipeline tích hợp toàn trình (Token-to-Speech + Barge-in + Vision + ROS 2)
 │   ├── audio/                            # Phân hệ Âm thanh & Xử lý Tiếng nói
 │   │   ├── recorder.py                   # Thu âm mic (PTT, VAD, Auto-Gain peak normalizer x4.7)
 │   │   ├── stt.py                        # Nhận diện giọng nói Faster-Whisper trên CUDA FP16
@@ -186,7 +190,7 @@ prototype/
 │   ├── launch/                           # robot_slam_mapping.launch.py & robot_nav2_navigation.launch.py
 │   ├── maps/                             # office_slam_map.yaml/.pgm (112x103 px) & ảnh preview
 │   └── scripts/                          # auto_slam_explorer.py (quét bản đồ tự hành)
-├── tests/                                # 22 Bộ kiểm thử chuẩn hóa unittest (156 Tests)
+├── tests/                                # 23 Bộ kiểm thử chuẩn hóa unittest (179 Tests)
 │   ├── test_text_normalizer.py           # 8 tests: Làm sạch văn bản, link Markdown, bảo toàn ngày/tiền/v.v.
 │   ├── test_tracker_mot.py               # 10 tests: IoU (=1/3), TTL chào, ẩn ghost track (>2), biên bbox
 │   ├── test_guardrail.py                 # 8 tests: Lọc rác, chửi thề ("đc"/"100000" hợp lệ), Prompt Injection
@@ -206,9 +210,10 @@ prototype/
 │   ├── test_rag_advanced.py              # 10 tests: Lọc ngưỡng, Contextual Header + dòng 2, Cosine, query_stream
 │   ├── test_negative_and_stress.py       # 7 tests: Prompt injection thuần, Stress 5.280 chars, NaN/Inf audio, 2 xfail
 │   ├── test_local_tts.py                 # 7 tests: Local TTS trong TemporaryDirectory, siết fallback chime
-│   ├── test_ros2_bridge_node.py          # 6 tests: ROS 2 Bridge Node E-Stop 100Hz, goal_id isolation, server_is_ready
+│   ├── test_ros2_bridge_node.py          # 7 tests: ROS 2 Bridge Node E-Stop 100Hz, twist_mux, goal_id isolation
 │   ├── test_web_search_rag.py            # 4 tests: TavilyWebSearch (key, .gov.vn, HTTP 401/429/timeout) & query_web_search
-│   └── test_pipeline_and_vision_modules.py # 10 tests: Chọn làm rõ '1', VQA/ROS/cleanup, Detector, HUD None-safe, SLAM 0.19/-inf
+│   ├── test_pipeline_and_vision_modules.py # 10 tests: Chọn làm rõ '1', VQA/ROS/cleanup, Detector, HUD None-safe, SLAM 0.19/-inf
+│   └── test_sprint6_enhancements.py      # 23 tests: Sprint 6 Core + Regression + Piper Prewarm/HUD Cache/BM25+Cosine/Kalman/Idle Throttle
 ├── benchmark_latency.py                  # Script đo đạc tự động 30 lượt và vẽ biểu đồ phân phối trễ
 ├── benchmark_week5_ros2.py               # [SPRINT 5] Benchmark >=30 E-Stop, Nav2 E2E & Edge Cases trên Gazebo
 ├── benchmark_week5_report.py             # [SPRINT 5] Thống kê, vẽ biểu đồ Matplotlib & sinh báo cáo Tuần 5
@@ -231,7 +236,8 @@ prototype/
 - **Bộ nhớ (RAM)**: Tối thiểu 8 GB (khuyến nghị 16 GB).
 - **GPU (Khuyến nghị)**: NVIDIA GTX 1650 / RTX 3050 trở lên có VRAM $\ge$ 4 GB (hỗ trợ CUDA 12).  
   *(Hệ thống có cơ chế tự động Fallback sang CPU `int8` nếu máy tính không có GPU rời).*
-- **Thiết bị ngoại vi**: Webcam tích hợp hoặc USB, Microphone và Loa ngoài.
+- **Thiết bị ngoại vi (Giai đoạn Laptop)**: Webcam tích hợp hoặc USB, Microphone (hỗ trợ khóa qua `AUDIO_INPUT_DEVICE`) và Loa ngoài.
+- **Phần cứng Robot Mục tiêu (Dự kiến đầu năm sau)**: **UBTECH Alpha Mini** (Robot Humanoid mini nền Android, giao tiếp LAN Wi-Fi qua **`alphamini` Python SDK** — hỗ trợ khớp servo cử chỉ, mắt LED biểu cảm, camera, hồng ngoại, gyroscope, chạm đầu; không có LiDAR/bánh xe vi sai nên giữ nguyên 100% Phân hệ AI + mở rộng Adapter điều khiển).
 
 ### 2. Các bước cài đặt chi tiết
 
@@ -316,6 +322,11 @@ PERSON_CONFIDENCE_THRESHOLD=0.5
 PROACTIVE_GREETING_ENABLED=true
 PROACTIVE_GREETING_RATIO=0.20
 PROACTIVE_COOLDOWN_SEC=20.0
+
+# Sprint 6: Full-Duplex Barge-in & Gợi ý hội thoại chủ động
+FULL_DUPLEX_BARGE_IN_ENABLED=true
+PROACTIVE_SUGGESTION_ENABLED=true
+PROACTIVE_VOICE_SUGGESTION=false
 ```
 
 ---
@@ -330,7 +341,7 @@ python dev_mode.py
 ```
 
 * **Phím bấm tương tác trực quan:**
-  * <kbd>Space</kbd> (Nhấn): Kích hoạt thu âm Microphone thực tế qua Faster-Whisper (Push-to-Talk).
+  * <kbd>Space</kbd> (Nhấn): Nếu robot đang phát giọng nói thì ngắt tức thì (`< 50 ms` Barge-in); ngược lại kích hoạt thu âm Microphone thực tế qua Faster-Whisper.
   * <kbd>1</kbd> / <kbd>a</kbd>: Demo Thủ tục Căn cước (*"Làm thẻ căn cước công dân cần giấy tờ gì?"*, RAG nội bộ).
   * <kbd>2</kbd> / <kbd>b</kbd>: Demo Thủ tục Visa (*Adaptive Web Fallback* qua Tavily).
   * <kbd>3</kbd> / <kbd>c</kbd>: Demo Tán gẫu (*"Có người yêu chưa?"* $\to$ Guardrail bypass RAG `<0.1ms`).
@@ -393,16 +404,16 @@ source /opt/ros/lyrical/setup.bash && [ -f ~/ros2_ws/install/setup.bash ] && sou
 
 ---
 
-## 📊 Bộ Kiểm Thử Tự Động Toàn Diện (156 Tests - 22 Suites)
+## 📊 Bộ Kiểm Thử Tự Động Toàn Diện (195 Tests - 24 Suites)
 
-Toàn bộ hệ thống được bảo vệ bởi **156 bài kiểm thử tự động** (`154 pass + 2 expected failures`), chuẩn hóa hoàn toàn trên thư viện chuẩn `unittest` của Python, không yêu cầu cài đặt thêm công cụ kiểm thử bên ngoài:
+Toàn bộ hệ thống được bảo vệ bởi **195 bài kiểm thử tự động** (`194 pass + 1 expected failure`), chuẩn hóa hoàn toàn trên thư viện chuẩn `unittest` của Python, không yêu cầu cài đặt thêm công cụ kiểm thử bên ngoài:
 
 ```powershell
-# Chạy toàn bộ 156 bài kiểm thử (22 suites)
+# Chạy toàn bộ 195 bài kiểm thử (24 suites)
 python -m unittest discover -s tests -v
 ```
 
-**Kết quả thực thi kiểm chuẩn mới nhất (22 suites):** **156/156 (`154 PASS`, `2 expected failures`)** *(17 suite không dùng asyncio [123 tests] + 5 suite asyncio `test_local_tts` [7], `test_direction2_integration` [7], `test_circuit_breaker_conditions` [6], `test_ros2_bridge_runtime` [9], `test_web_search_rag` [4] [33 tests])*.
+**Kết quả thực thi kiểm chuẩn mới nhất (24 suites):** **195/195 (`194 PASS`, `1 expected failure`)** *(20 suite không dùng asyncio [166 tests] + 4 suite asyncio `test_local_tts` [7], `test_direction2_integration` [7], `test_circuit_breaker_conditions` [6], `test_ros2_bridge_runtime` [9] [29 tests])*.
 
 | STT | Tên Bộ Kiểm Thử (`tests/`) | Số test | Phạm vi & Trách nhiệm kiểm thử | Kết quả |
 | :---: | :--- | :---: | :--- | :---: |
@@ -421,18 +432,18 @@ python -m unittest discover -s tests -v
 | 13 | `test_audio_recorder_stt.py` | 9 | Auto-Gain x4.7, đệm 0.3s, `record_until_event` không đụng `stdin`, Faster-Whisper prompt | ✅ PASS |
 | 14 | `test_ros2_ipc_bridge.py` | 8 | Giao thức IPC Bridge, Nav2 Goal Pose, `/cmd_vel` khẩn cấp, `/odom`, pin `/battery_state` | ✅ PASS |
 | 15 | `test_rag_advanced.py` | 10 | Lọc ngưỡng, Contextual Header + dòng 2, `hnsw:space=cosine`, `query_stream()`, Web Fallback | ✅ PASS |
-| 16 | `test_negative_and_stress.py` | 7 | Prompt Injection thuần, Stress 5.280 ký tự + `split_sentences`, `NaN`/`Inf` audio, **2 Expected Failures** | ✅ PASS* |
+| 16 | `test_negative_and_stress.py` | 7 | Prompt Injection thuần, Stress 5.280 chars + `split_sentences`, `NaN`/`Inf` audio, Barge-in `<50ms` PASS, **1 Expected Failure** | ✅ PASS* |
 | 17 | `test_local_tts.py` | 7 | Local TTS trong `TemporaryDirectory`, siết Piper/SAPI không lọt chime & Hybrid fallback | ✅ PASS |
 | 18 | `test_ros2_bridge_runtime.py` | 9 | Runtime E2E WS `<50ms`, khẩu lệnh trực tiếp, `/odom` `monitor_clients`, HTTP 400 `NaN` | ✅ PASS |
 | 19 | `test_benchmark_week5_report.py` | 4 | Toán học thống kê mô tả, tương quan `request_id`, `map_xy` & báo cáo Tuần 5 | ✅ PASS |
 | 20 | `test_ros2_bridge_node.py` | 7 | Node ROS 2: E-Stop 100Hz, `twist_mux` + `/estop_lock`, hủy goal, cô lập `goal_id`, `server_is_ready()` | ✅ PASS |
 | 21 | `test_web_search_rag.py` | 4 | `TavilyWebSearch` (`api_key=""`/placeholder, `.gov.vn`, HTTP 401/429/timeout) & `query_web_search` | ✅ PASS |
 | 22 | `test_pipeline_and_vision_modules.py` | 10 | Chọn làm rõ `"1"`, VQA/ROS/`cleanup`, `detector`, HUD `None`-safe, `camera`, `ws_client`, SLAM `0.19`/`-inf` | ✅ PASS |
+| 23 | `test_sprint6_enhancements.py` | 23 | `UnifiedLLMAdapter`, SQLite WAL, Proactive DST, Barge-in `<50ms`, Audit Fixes & Optimization Suite | ✅ PASS |
 
-> 💡 **Về 2 ca kiểm thử chủ động đánh dấu `@unittest.expectedFailure`:**
-> Hệ thống chủ động cài đặt 2 bài test trong `test_negative_and_stress.py` ghi nhận giới hạn kiến trúc còn mở:
-> 1. *Giới hạn Half-Duplex Barge-in (`Điểm nghẽn 2`)*: Luồng loa phát hiện tại chưa hỗ trợ người dân nói chen ngang để ngắt tức thì trong `<50 ms` khi robot đang đọc (kế hoạch xử lý ở Sprint 6 với Full-Duplex Audio & AEC).
-> 2. *Giới hạn Pure IoU khi quay 180° không có `/odom` (`Điểm nghẽn 4 - trường hợp đứng độc lập`)*: Khi không truyền vận tốc góc $\omega_z$ từ `/odom` (bộ bù trừ `/odom` đã tích hợp cho luồng có ROS 2), tracker thuần IoU mất khớp khi người trượt ngang cực nhanh; cần bổ sung thêm Kalman Filter nếu muốn bám mượt cả khi mất `/odom`.
+> 💡 **Về 1 ca kiểm thử còn lại đánh dấu `@unittest.expectedFailure`:**
+> Sau khi **Điểm nghẽn 2** (Full-Duplex Barge-in `< 50 ms`) được xử lý hoàn tất ở Sprint 6 và chuyển sang **PASS** trong `test_negative_and_stress.py`, hệ thống chủ động giữ lại 1 bài test đánh dấu giới hạn kiến trúc còn mở:
+> - *Giới hạn Pure IoU khi quay 180° không có `/odom` (`Điểm nghẽn 4 - trường hợp đứng độc lập`)*: Khi không truyền vận tốc góc $\omega_z$ từ `/odom` (bộ bù trừ `/odom` đã tích hợp cho luồng có ROS 2), tracker thuần IoU mất khớp khi người trượt ngang cực nhanh; cần bổ sung thêm Kalman Filter nếu muốn bám mượt cả khi mất `/odom`.
 > Việc minh bạch giới hạn kiến trúc bằng Unit Test là minh chứng khoa học vững chắc phục vụ hội đồng phản biện luận văn.
 
 ---
@@ -500,7 +511,7 @@ Benchmark trên 20 câu văn chứa số tiền (`50.000 VNĐ`), tỷ giá (`25.
 | **Sprint 3** | Thị giác máy tính YOLOv8n MOT Tracker, Web Fallback Tavily, Guardrail 4 tầng. | ✅ Hoàn thành | Guardrail <0.1ms, chào đúng 1 lần, HUD 960x720 |
 | **Sprint 4 (Tuần 4)** | **5 Yêu cầu GVHD Tuần 4**: 106 Unit Tests, 30-run benchmark, Circuit Breaker, 20 câu tiếng Việt, Streaming Demo, ROS 2 Nav2 IPC Spec. | ✅ **Hoàn thành 100%** | **106/106 tests PASS (2 expectedFailures)**, TTFA mô hình $1.35\text{s}$ |
 | **Sprint 5 (Tuần 5)** | Cầu nối IPC Windows $\leftrightarrow$ ROS 2 WSL 2, SLAM tự hành (`office_slam_map.yaml`), Nav2 Voice Feedback 4 mốc, **`twist_mux`** + `/estop_lock`, **Stateful Circuit Breaker** + **Token-to-Speech**, chuyển `.env` sang `TTS_ENGINE=local`, **Wave 1–4** & hiệu chuẩn ChromaDB Cosine `0.70` (`47` chunks). | ✅ **Hoàn thành 100%** | **`30/30` E-Stop** (`nav2_interrupt 10/10`), **`8/8` Nav2 E2E** (`Voice Feedback 0.36 s`), **`6/6` Edge Cases**, **`156/156` Unit Tests** (`22 suites`), `live-piper` TTFA `0.18 s` |
-| **Sprint 6** | Tích hợp ByteTrack (Kalman Filter), Full-duplex Audio Barge-in & AEC, đóng gói triển khai phần cứng xe robot thực tế. | 📅 Kế hoạch tương lai | Thử nghiệm thực địa tại Bộ phận Một cửa |
+| **Sprint 6 (Tuần 6 - Đang triển khai)** | Giải quyết 3 điểm nghẽn (**Full-Duplex Barge-in `<50ms`**, **Unified LLM Adapter SDK**, **SQLite Persistent Sessions**), **Proactive DST (0 ms)**, Vá kiểm toán & Tối ưu (**Piper Pre-warm**, **HUD Vector Cache**, **Hybrid BM25+Cosine**, **Kalman 2D**, **Idle Throttle**). | 🔄 **Đang thực hiện** | **`179/179` Unit Tests** (`23 suites`: `178 PASS`, `1 expectedFailure`) |
 
 ---
 

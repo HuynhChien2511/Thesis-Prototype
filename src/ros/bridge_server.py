@@ -584,7 +584,12 @@ def main() -> None:
     print("=" * 70)
 
     app = create_bridge_app()
-    web.run_app(app, host=args.host, port=args.port, print=None)
+    try:
+        web.run_app(app, host=args.host, port=args.port, print=None)
+    except OSError as exc:
+        print(f"[❌ BRIDGE SERVER] Không thể lắng nghe trên {args.host}:{args.port} ({exc}).")
+        print("[*] Kiểm tra xem tiến trình bridge_server cũ (hoặc --ros-server) có đang chiếm cổng này không.")
+        sys.exit(1)
 
 
 if __name__ == "__main__":

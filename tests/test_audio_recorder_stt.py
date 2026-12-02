@@ -159,6 +159,52 @@ class TestAudioRecorderAndSTT(unittest.TestCase):
         self.assertGreater(len(audio), 0)
         self.assertGreaterEqual(chunk_counter["n"], 5)
 
+    def test_10_stt_preserves_short_keywords_and_filters_prompt_echo(self):
+        """10. Không xóa nhầm từ khóa ngắn ('Căn cước', 'VNeID', 'UBND') nhưng lọc echo nguyên prompt và câu rác."""
+        with patch.object(SpeechToText, "_load_model"):
+            stt = SpeechToText()
+            stt.model = MagicMock()
+
+            for kw in ("Căn cước", "VNeID", "UBND"):
+                seg = MagicMock(text=f" {kw} ", no_speech_prob=0.05, avg_logprob=-0.2)
+                stt.model.transcribe.return_value = ([seg], MagicMock(duration=1.0))
+                res = stt.transcribe(np.ones(16000, dtype=np.float32) * 0.2)
+                self.assertEqual(res["text"], kw)
+
+            echo_seg = MagicMock(
+                text="Hỏi đáp thủ tục hành chính tại UBND về căn cước, VNeID.",
+                no_speech_prob=0.1,
+                avg_logprob=-0.3,
+            )
+            spam_seg = MagicMock(
+                text="Hãy đăng ký kênh để ủng hộ kênh của chúng tôi.",
+                no_speech_prob=0.2,
+                avg_logprob=-0.4,
+            )
+            stt.model.transcribe.return_value = ([echo_seg, spam_seg], MagicMock(duration=2.0))
+            res_filtered = stt.transcribe(np.ones(16000, dtype=np.float32) * 0.2)
+            self.assertEqual(res_filtered["text"], "")
+
+    def test_11_audio_input_device_resolution_and_995_percentile_gain(self):
+        """11. Giải mã AUDIO_INPUT_DEVICE theo index/tên và chống 1 xung click làm tụt Auto-Gain."""
+        rec_idx = AudioRecorder(input_device="1")
+        self.assertEqual(rec_idx._resolve_input_device(), 1)
+
+        fake_devices = [
+            {"name": "Speakers (Realtek)", "max_input_channels": 0},
+            {"name": "Microphone Array (Intel)", "max_input_channels": 2},
+        ]
+        with patch("src.audio.recorder.sd.query_devices", return_value=fake_devices):
+            rec_name = AudioRecorder(input_device="Microphone Array")
+            self.assertEqual(rec_name._resolve_input_device(), 1)
+
+        # 1 xung click phím 0.90 trong mảng giọng nói 0.15 không được làm tụt hệ số khuếch đại
+        speech = np.ones(1600, dtype=np.float32) * 0.15
+        speech[10] = 0.90
+        processed = rec_idx.post_process_audio(speech, save_last=False)
+        body = processed[4800:-4800]
+        self.assertGreater(float(np.median(np.abs(body))), 0.85)
+
 
 if __name__ == "__main__":
     unittest.main()
