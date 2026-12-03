@@ -80,8 +80,8 @@ class _TTLLRUCache:
 ADMIN_RAG_SYSTEM_PROMPT = """Bạn là Trợ lý AI dịch vụ hành chính công Việt Nam.
 
 QUY TẮC BẮT BUỘC:
-1. CHỈ ĐƯỢC PHÉP TRẢ LỜI DỰA TRÊN [NGỮ CẢNH TÀI LIỆU] và [LỊCH SỬ HỘI THOẠI]. Tuyệt đối không tự bịa đặt hoặc suy đoán ngoài tài liệu.
-2. NẾU TÀI LIỆU KHÔNG ĐỦ THÔNG TIN (hoặc hỏi văn bản/số hiệu khác không có trong tài liệu): Trả lời nguyên văn:
+1. CHỈ ĐƯỢC PHÉP TRẢ LỜI DỰA TRÊN [NGỮ CẢNH TÀI LIỆU] và [LỊCH SỬ HỘI THOẠI]. Tuyệt đối không tự bịa đặt hoặc suy đoán ngoài tài liệu. Hiểu các lỗi chính tả/đồng âm nhẹ do nhận diện giọng nói trong câu hỏi (VD: "tạm chú"~"tạm trú", "mít"~"mất", "gìn"~"gì", "pháp"~"cấp") khi đối chiếu với tài liệu.
+2. NẾU TÀI LIỆU KHÔNG ĐỦ THÔNG TIN (hoặc hỏi văn bản/số hiệu cụ thể không có trong tài liệu): Trả lời nguyên văn:
 "Hiện tại trong cơ sở dữ liệu nội bộ chưa có quy định cụ thể về vấn đề này. Quý công dân vui lòng tra cứu thêm tại Cổng Dịch vụ công Quốc gia (dichvucong.gov.vn) hoặc liên hệ trực tiếp Bộ phận một cửa của cơ quan có thẩm quyền để được hướng dẫn chi tiết."
 3. NẾU CÓ THÔNG TIN: Trả lời ngắn gọn, tự nhiên bằng 2-3 câu ngắn để đọc qua loa (không dùng markdown):
    - Câu 1: Nêu TRỰC TIẾP và NGẮN GỌN (< 18 từ) kết quả chính người dân hỏi (số tiền, số ngày, địa điểm hoặc giấy tờ cốt lõi).
@@ -252,7 +252,7 @@ _ACCENTED_QUESTION_FILLERS = frozenset({
     "trường", "hợp", "giá", "trị", "hạn", "thời", "nơi", "điểm", "địa", "quan",
     "cái", "này", "đó", "với", "hoặc", "hay", "và", "thì", "như", "từ", "đến",
 })
-_FUZZY_SHORT_INTERROGATIVES = frozenset({"gì", "nào", "đâu", "sao", "mấy"})
+_FUZZY_SHORT_INTERROGATIVES = frozenset({"gì", "nào", "đâu", "sao", "mấy", "mất", "hết", "tờ", "cấp", "đổi", "nộp"})
 _LOCAL_QUESTION_FILLERS = frozenset(_strip_vi_accents(w) for w in _ACCENTED_QUESTION_FILLERS)
 _FOLDED_INTERROGATIVES = frozenset(_strip_vi_accents(w) for w in _FUZZY_SHORT_INTERROGATIVES)
 
@@ -263,7 +263,7 @@ _LOCAL_PROCEDURE_SIGNATURES: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
         "the can cuoc", "can cuoc cong dan", "can cuoc", "cccd", "cmnd",
     )),
     ("thu_tuc_dang_ky_tam_tru.txt", (
-        "tam tru", "dkttr",
+        "tam tru", "tam chu", "dkttr",
     )),
     ("thu_tuc_dang_ky_thuong_tru.txt", (
         "thuong tru", "dktt", "ho khau",

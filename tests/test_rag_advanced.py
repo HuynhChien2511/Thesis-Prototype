@@ -258,10 +258,15 @@ class TestRAGAdvanced(unittest.TestCase):
         self.assertIn("Điều 5.", top_doc.page_content)
         self.assertGreaterEqual(top_score, 0.80)
 
-        # Chịu lỗi STT 1 chữ ('gìn' ~ 'gì')
+        # Chịu lỗi STT 1 chữ ('gìn' ~ 'gì') và đồng âm Bắc Bộ ('tạm chú mít' ~ 'tạm trú mất')
         hit_stt = fast_idx.try_retrieve("Hồ sơ đăng ký kết hôn gồm những giấy tờ gìn.", bm25=bm25, k=3)
         self.assertIsNotNone(hit_stt)
         self.assertEqual(hit_stt[0][0][0].metadata["source_file"], "thu_tuc_dang_ky_ket_hon.txt")
+
+        hit_tam_chu = fast_idx.try_retrieve("Đăng ký tạm chú mít bao lâu?", bm25=bm25, k=3)
+        self.assertIsNotNone(hit_tam_chu)
+        self.assertEqual(hit_tam_chu[0][0][0].metadata["source_file"], "thu_tuc_dang_ky_tam_tru.txt")
+        self.assertIn("03 ngày", hit_tam_chu[0][0][0].page_content)
 
         # Mã văn bản lạ -> phải trả None để fallback về Dense Retrieval
         self.assertIsNone(
