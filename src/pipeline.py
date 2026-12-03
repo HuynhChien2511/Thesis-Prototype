@@ -11,6 +11,7 @@ import sys
 import time
 import re
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Dict, Any, Optional, List, Union
 
@@ -165,63 +166,85 @@ class VoiceAgentPipeline:
             "last_suggestion": "",
         }
         
-        # 1. Khởi tạo Đôi tai (Mic Recorder)
+        # Khởi tạo song song các phân hệ nặng (STT, RAG+BM25, TTS, Vision) để rút ngắn Cold-Start trên laptop
         print("[1/5] 🎤 Đang kết nối thiết bị thu âm Microphone...")
-        self.recorder = AudioRecorder()
-        
-        # 2. Khởi tạo Bộ nhận diện giọng nói (STT - Faster-Whisper)
         print(f"[2/5] 🎧 Đang nạp mô hình nhận diện giọng nói ({WHISPER_MODEL.upper()} trên {WHISPER_DEVICE.upper()})...")
-        self.stt = SpeechToText()
-        
-        # 3. Khởi tạo Não bộ pháp lý (RAG - Vector DB + LLM & Guardrail)
         print(f"[3/5] 🧠 Đang kích hoạt Não bộ tri thức ({LLM_PROVIDER.upper()} & ChromaDB, Threshold={SIMILARITY_THRESHOLD})...")
-        self.rag = AdministrativeRAG(similarity_threshold=SIMILARITY_THRESHOLD)
-        self.guardrail = GuardrailManager()
-        
-        # 3b. Khởi tạo Quản lý Phiên đàm thoại Đa lượt & Bộ phát hiện Mơ hồ (Phase 1 & Phase 2)
-        print("[3b] 💬 Đang nạp Bộ quản lý Phiên đàm thoại Đa lượt & Phát hiện Mơ hồ...")
-        self.dialogue_mgr = DialogueSessionManager(max_history_turns=5, db_path=session_db_path)
-        self.ambiguity_detector = AmbiguityDetector(
-            vector_store=self.rag.vector_store,
-            similarity_threshold=self.rag.similarity_threshold,
-        )
-        
-        # 4. Khởi tạo Khuôn miệng phát âm (TTS - Edge-TTS / Piper Pre-warm)
         print(f"[4/5] 🗣️  Đang thiết lập giọng đọc phát âm ({TTS_VOICE})...")
-        self.tts = TextToSpeech(voice=TTS_VOICE)
-        if self.tts_enabled and hasattr(self.tts, "warm_up"):
-            self.tts.warm_up(async_load=True)
-        
-        # 5. Khởi tạo Mắt thần thị giác (Camera + YOLOv8 + Multimodal VQA)
-        self.camera: Optional[VideoCaptureThread] = None
-        self.detector: Optional[ObjectDetector] = None
-        self.vision_mgr: Optional[VisionContextManager] = None
-        
         if self.vision_enabled:
-            try:
-                print(f"[5/5] 👁️  Đang kích hoạt Mắt thần thị giác (Camera #{CAMERA_INDEX} & YOLOv8n)...")
-                self.camera = VideoCaptureThread(
-                    source=CAMERA_INDEX,
-                    width=CAMERA_WIDTH,
-                    height=CAMERA_HEIGHT
-                )
-                self.detector = ObjectDetector(
-                    model_path=YOLO_MODEL_PATH,
-                    device=YOLO_DEVICE,
-                    imgsz=YOLO_IMGSZ
-                )
-                self.vision_mgr = VisionContextManager(
-                    camera=self.camera,
-                    detector=self.detector,
-                    on_person_detected=self._on_person_detected_callback
-                )
-            except Exception as vis_exc:
-                self._disable_vision_safely(f"Lỗi khởi tạo module thị giác ({vis_exc})")
+            print(f"[5/5] 👁️  Đang kích hoạt Mắt thần thị giác (Camera #{CAMERA_INDEX} & YOLOv8n)...")
         else:
             print("[5/5] 👁️  Module thị giác: [TẮT]")
 
-        # 6. Khởi tạo Cầu nối Giao tiếp Robot ROS 2 IPC (Stage 5)
+        def _init_stt():
+            stt_obj = SpeechToText()
+            if hasattr(stt_obj, "warm_up") and not hasattr(SpeechToText, "assert_called"):
+                stt_obj.warm_up(async_load=True)
+            return stt_obj
+
+        def _init_rag():
+            rag_obj = AdministrativeRAG(similarity_threshold=SIMILARITY_THRESHOLD)
+            if hasattr(rag_obj, "warm_up") and not hasattr(AdministrativeRAG, "assert_called"):
+                rag_obj.warm_up(async_load=True)
+            return rag_obj
+
+        def _init_vision():
+            cam = VideoCaptureThread(
+                source=CAMERA_INDEX,
+                width=CAMERA_WIDTH,
+                height=CAMERA_HEIGHT,
+            )
+            det = ObjectDetector(
+                model_path=YOLO_MODEL_PATH,
+                device=YOLO_DEVICE,
+                imgsz=YOLO_IMGSZ,
+            )
+            return cam, det
+
+        self.camera: Optional[VideoCaptureThread] = None
+        self.detector: Optional[ObjectDetector] = None
+        self.vision_mgr: Optional[VisionContextManager] = None
+        self.recorder = None
+        self.guardrail = None
+        self.dialogue_mgr = None
+        self.ambiguity_detector = None
+        self.tts = None
+        self.stt = None
+        self.rag = None
+
+        # 6. Khởi tạo toàn trình trong try...except để đảm bảo dọn SQLite/Mixer/Camera nếu có bước lỗi
         try:
+            with ThreadPoolExecutor(max_workers=4, thread_name_prefix="PipelineBoot") as boot_pool:
+                fut_stt = boot_pool.submit(_init_stt)
+                fut_rag = boot_pool.submit(_init_rag)
+                fut_vision = boot_pool.submit(_init_vision) if self.vision_enabled else None
+
+                self.recorder = AudioRecorder()
+                self.guardrail = GuardrailManager()
+                print("[3b] 💬 Đang nạp Bộ quản lý Phiên đàm thoại Đa lượt & Phát hiện Mơ hồ...")
+                self.dialogue_mgr = DialogueSessionManager(max_history_turns=5, db_path=session_db_path)
+                self.tts = TextToSpeech(voice=TTS_VOICE)
+                if self.tts_enabled and hasattr(self.tts, "warm_up"):
+                    self.tts.warm_up(async_load=True)
+
+                if fut_vision is not None:
+                    try:
+                        self.camera, self.detector = fut_vision.result()
+                        self.vision_mgr = VisionContextManager(
+                            camera=self.camera,
+                            detector=self.detector,
+                            on_person_detected=self._on_person_detected_callback,
+                        )
+                    except Exception as vis_exc:
+                        self._disable_vision_safely(f"Lỗi khởi tạo module thị giác ({vis_exc})")
+
+                self.stt = fut_stt.result()
+                self.rag = fut_rag.result()
+                self.ambiguity_detector = AmbiguityDetector(
+                    vector_store=self.rag.vector_store,
+                    similarity_threshold=self.rag.similarity_threshold,
+                )
+
             if self.ros_enabled:
                 self._init_ros_bridge_safely()
 

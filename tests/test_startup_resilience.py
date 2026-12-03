@@ -200,6 +200,24 @@ class TestStartupResilience(unittest.TestCase):
         finally:
             sys.modules.pop("src.ros.ros2_bridge_node", None)
 
+    def test_10_pipeline_parallel_boot_cleans_up_sqlite_and_tts_on_rag_failure(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "boot_cleanup.sqlite3"
+            with patch("src.pipeline.AudioRecorder"), \
+                 patch("src.pipeline.SpeechToText"), \
+                 patch("src.pipeline.AdministrativeRAG", side_effect=RuntimeError("RAG boot error")), \
+                 patch("src.pipeline.TextToSpeech") as mock_tts_cls:
+                with self.assertRaises(RuntimeError):
+                    VoiceAgentPipeline(
+                        record_mode="ptt",
+                        tts_enabled=True,
+                        vision_enabled=False,
+                        ros_enabled=False,
+                        session_db_path=db_path,
+                    )
+            mock_tts_cls.return_value.stop.assert_called_once()
+            self.assertTrue(db_path.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

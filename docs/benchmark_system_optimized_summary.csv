@@ -1,0 +1,28 @@
+﻿category,metric,unit,n,mean,p50,p95,min,max,notes
+Startup,NLU (Guardrail+DST+Ambiguity) Init,ms,1,2.067,2.067,2.067,2.067,2.067,
+Startup,Local Piper TTS Init,ms,1,3270.217,3270.217,3270.217,3270.217,3270.217,piper_available=True
+Startup,YOLOv8n Detector Init,ms,1,1962.748,1962.748,1962.748,1962.748,1962.748,
+Startup,AdministrativeRAG Init,ms,1,1764.152,1764.152,1764.152,1764.152,1764.152,
+Startup,BM25Lite Index Build (from ChromaDB),ms,1,23.412,23.412,23.412,23.412,23.412,chunks=47
+Startup,faster-whisper (medium) Init,ms,1,4004.617,4004.617,4004.617,4004.617,4004.617,"loaded=True, device=cuda"
+Local_NLU,Guardrail evaluate,ms,30,0.03,0.03,0.038,0.02,0.048,
+Local_NLU,Ambiguity + DST Layer 1,ms,30,0.056,0.012,0.058,0.005,1.28,
+Local_NLU,TextNormalizer + split_sentences,ms,30,0.276,0.274,0.296,0.261,0.298,
+Local_NLU,BM25Lite Search (CPU),ms,30,0.15,0.146,0.226,0.057,0.233,
+Vision_IPC,YOLOv8n ObjectDetector.detect (640x480),ms,30,19.006,18.203,22.515,15.577,23.855,
+Vision_IPC,PersonTracker Kalman Update,ms,30,0.029,0.025,0.051,0.018,0.099,
+Vision_IPC,ROS2 IPC HTTP E-Stop Roundtrip,ms,20,1.807,1.749,2.193,1.163,3.851,
+TTS,Local Piper TTS (Full Answer),ms,10,313.579,457.335,581.838,10.588,583.974,
+TTS,Local Piper TTS (Sentence 1 TTFA),ms,10,105.57,91.489,227.745,9.636,238.665,
+STT,faster-whisper (medium/cuda) Transcribe,ms,10,1656.061,1691.928,1779.158,1411.932,1801.031,"audio_dur=12.13s, rtf=0.144"
+STT,STT Real-Time Factor (RTF),ratio,10,0.136,0.139,0.151,0.114,0.152,
+RAG,Dense Retrieval (Gemini Embed + Chroma),ms,8,611.962,407.391,1490.691,364.88,2053.399,
+RAG,Hybrid BM25 Fusion Overhead,ms,8,0.238,0.247,0.294,0.163,0.297,
+RAG,RAG Stream TTFT (Retrieval + LLM First Token),ms,8,931.881,915.766,1264.46,704.744,1332.938,
+RAG,LLM Only TTFT (after Retrieval),ms,8,526.12,502.734,854.778,305.487,925.92,
+RAG,RAG Stream First Sentence Ready,ms,8,1061.599,1022.933,1401.547,810.133,1440.113,
+RAG,RAG Stream Total (Retrieval + Full LLM),ms,8,1179.362,1129.602,1498.945,895.822,1574.286,
+RAG_Quality,RAG Answer Length (chars),chars,8,221.125,239.0,323.0,127.0,351.0,
+RAG_Quality,RAG Answer Sentence Count,sentences,8,2.25,2.0,3.0,2.0,3.0,
+RAG,RAG Stream Total (Warm Cache),ms,8,102.512,0.24,532.119,0.164,818.498,
+Web_Fallback,Tavily Web Search + Synthesis,ms,2,1279.901,1279.901,1419.65,1124.624,1435.178,

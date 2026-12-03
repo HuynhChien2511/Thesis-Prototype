@@ -129,6 +129,30 @@ class TestLocalTTS(unittest.TestCase):
         self.assertTrue(Path(res["audio_path"]).exists())
         self.assertGreater(Path(res["audio_path"]).stat().st_size, 1000)
 
+    def test_local_tts_wav_cache_avoids_resynthesis(self):
+        """TC-L08: Kiểm tra bộ nhớ đệm WAV LRU không gọi lại PiperVoice với câu lặp lại."""
+        class FakePiperVoice:
+            def __init__(self):
+                self.calls = 0
+
+            def synthesize_wav(self, text, wav_file):
+                self.calls += 1
+                wav_file.setnchannels(1)
+                wav_file.setsampwidth(2)
+                wav_file.setframerate(22050)
+                wav_file.writeframes(b"\x00\x00" * 1000)
+
+        engine = LocalTTSEngine()
+        fake_voice = FakePiperVoice()
+        engine._piper_voice = fake_voice
+
+        out1 = self.tmp_root / "cache_1.wav"
+        out2 = self.tmp_root / "cache_2.wav"
+        self.assertTrue(engine.synthesize_piper("Xin chào công dân", out1))
+        self.assertTrue(engine.synthesize_piper("Xin chào công dân", out2))
+        self.assertEqual(fake_voice.calls, 1)
+        self.assertEqual(out1.read_bytes(), out2.read_bytes())
+
 
 if __name__ == "__main__":
     unittest.main()

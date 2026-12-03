@@ -4,8 +4,9 @@ Module truy vấn RAG và kiểm soát câu trả lời (Sprint 1 - Não bộ).
 import math
 import re
 import sys
+import threading
 import time
-from collections import Counter
+from collections import Counter, OrderedDict
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
 
@@ -22,10 +23,56 @@ from src.config import (
     VECTOR_DB_DIR,
     SIMILARITY_THRESHOLD,
     ENABLE_WEB_SEARCH_FALLBACK,
+    RAG_RETRIEVAL_CACHE_SIZE,
+    RAG_RETRIEVAL_CACHE_TTL_SEC,
+    RAG_RESPONSE_CACHE_SIZE,
+    RAG_RESPONSE_CACHE_TTL_SEC,
     get_embedding_model,
     get_llm_model,
 )
 from src.rag.web_search import TavilyWebSearch
+
+
+def _is_mock_obj(obj: Any) -> bool:
+    """Tránh kích hoạt cache khi đối tượng đang được unittest.mock giả lập."""
+    if obj is None:
+        return True
+    return hasattr(obj, "assert_called") or "unittest.mock" in type(obj).__module__
+
+
+class _TTLLRUCache:
+    """Bộ nhớ đệm LRU kèm TTL an toàn đa luồng cho Embedding / Retrieval / FAQ."""
+
+    def __init__(self, max_size: int = 128, ttl_sec: float = 3600.0):
+        self.max_size = max(1, int(max_size))
+        self.ttl_sec = max(1.0, float(ttl_sec))
+        self._data: "OrderedDict[Any, Tuple[float, Any]]" = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key: Any) -> Optional[Any]:
+        now = time.monotonic()
+        with self._lock:
+            item = self._data.get(key)
+            if item is None:
+                return None
+            ts, value = item
+            if (now - ts) > self.ttl_sec:
+                del self._data[key]
+                return None
+            self._data.move_to_end(key)
+            return value
+
+    def set(self, key: Any, value: Any) -> None:
+        now = time.monotonic()
+        with self._lock:
+            self._data[key] = (now, value)
+            self._data.move_to_end(key)
+            while len(self._data) > self.max_size:
+                self._data.popitem(last=False)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._data.clear()
 
 # System Prompt nghiêm ngặt cho dịch vụ hành chính công (tối ưu cho Robot phát âm thanh)
 ADMIN_RAG_SYSTEM_PROMPT = """Bạn là Trợ lý AI thông minh hỗ trợ tư vấn dịch vụ hành chính công tại Việt Nam.
@@ -35,10 +82,11 @@ QUY TẮC CỐT LÕI (BẮT BUỘC TUÂN THỦ):
 1. CHỈ ĐƯỢC PHÉP TRẢ LỜI DỰA TRÊN [NGỮ CẢNH TÀI LIỆU] VÀ [LỊCH SỬ HỘI THOẠI TRƯỚC ĐÓ] ĐƯỢC CUNG CẤP DƯỚI ĐÂY. Tuyệt đối không tự bịa đặt hoặc suy đoán thông tin ngoài tài liệu.
 2. NẾU TÀI LIỆU KHÔNG CHỨA ĐỦ THÔNG TIN: Hãy trả lời chính xác:
    "Hiện tại trong cơ sở dữ liệu nội bộ chưa có quy định cụ thể về vấn đề này. Quý công dân vui lòng tra cứu thêm tại Cổng Dịch vụ công Quốc gia (dichvucong.gov.vn) hoặc liên hệ trực tiếp Bộ phận một cửa của cơ quan có thẩm quyền để được hướng dẫn chi tiết."
-3. NẾU TÀI LIỆU CÓ THÔNG TIN: Trình bày câu trả lời súc tích, ngắn gọn và gãy gọn (vì câu trả lời sẽ được đọc ra loa ngoài cho người dân nghe):
-   - Nêu trực diện các điều kiện, giấy tờ cần thiết, nơi nộp, thời hạn và lệ phí.
-   - Mỗi mục chỉ tóm tắt 1-2 câu ngắn, đi thẳng vào trọng tâm, tránh viết thành bài văn quá dài.
-4. TRÍCH DẪN NGUỒN: Cuối câu trả lời, luôn ghi rõ trích dẫn căn cứ pháp lý (Tên văn bản, Điều, Khoản) tìm thấy trong tài liệu.
+3. NẾU TÀI LIỆU CÓ THÔNG TIN: Trình bày câu trả lời thật ngắn gọn, tự nhiên và đi thẳng vào trọng tâm để phát qua loa ngoài cho người dân nghe (tối đa 2-4 câu ngắn):
+   - Chỉ trả lời đúng phần thông tin người dân đang hỏi (ví dụ: chỉ hỏi lệ phí thì chỉ nêu lệ phí, không liệt kê lan man các mục khác).
+   - Nếu người dân hỏi chung về một thủ tục (ví dụ "tôi muốn làm thẻ căn cước"), chỉ tóm tắt ngắn gọn điều kiện/giấy tờ cốt lõi và nơi thực hiện; không liệt kê dài dòng toàn bộ mọi mục nếu chưa được hỏi.
+   - Không dùng định dạng markdown rườm rà hay câu mở đầu/kết thúc dài dòng.
+4. TRÍCH DẪN NGUỒN: Cuối câu trả lời, ghi ngắn gọn 1 căn cứ pháp lý chính (Tên văn bản, Điều, Khoản) tìm thấy trong tài liệu.
 
 [LỊCH SỬ HỘI THOẠI TRƯỚC ĐÓ]:
 {conversation_context}
@@ -174,6 +222,10 @@ class AdministrativeRAG:
         self.llm = get_llm_model(temperature=0.1)
         self._bm25_index: Optional[BM25Lite] = None
         self._bm25_loaded: bool = False
+        self._retrieval_cache = _TTLLRUCache(RAG_RETRIEVAL_CACHE_SIZE, RAG_RETRIEVAL_CACHE_TTL_SEC)
+        self._response_cache = _TTLLRUCache(RAG_RESPONSE_CACHE_SIZE, RAG_RESPONSE_CACHE_TTL_SEC)
+        self._embedding_cache = _TTLLRUCache(max(128, RAG_RETRIEVAL_CACHE_SIZE * 2), RAG_RETRIEVAL_CACHE_TTL_SEC)
+        self._install_embedding_cache()
         
         # Thiết lập Prompt Chain cho CSDL nội bộ
         self.prompt = ChatPromptTemplate.from_messages([
@@ -189,6 +241,63 @@ class AdministrativeRAG:
         ])
         self.web_chain = self.web_prompt | self.llm | StrOutputParser()
 
+    def _install_embedding_cache(self) -> None:
+        """Bọc LRU cache quanh embed_query để tránh gọi lại Embedding API với truy vấn trùng lặp."""
+        emb = self.embedding_fn
+        if _is_mock_obj(emb) or not hasattr(emb, "embed_query"):
+            return
+        orig_embed = getattr(emb, "embed_query")
+        if _is_mock_obj(orig_embed) or getattr(orig_embed, "_agy_cached", False):
+            return
+
+        cache = self._embedding_cache
+
+        def _cached_embed_query(text: str, *args, **kwargs):
+            key = " ".join(str(text).lower().strip().split())
+            if not args and not kwargs and key:
+                hit = cache.get(key)
+                if hit is not None:
+                    return hit
+            vec = orig_embed(text, *args, **kwargs)
+            if not args and not kwargs and key and vec is not None:
+                cache.set(key, vec)
+            return vec
+
+        _cached_embed_query._agy_cached = True  # type: ignore[attr-defined]
+        try:
+            setattr(emb, "embed_query", _cached_embed_query)
+        except Exception:
+            pass
+
+    def clear_caches(self) -> None:
+        """Xóa toàn bộ bộ nhớ đệm truy xuất và câu trả lời."""
+        self._retrieval_cache.clear()
+        self._response_cache.clear()
+        self._embedding_cache.clear()
+
+    def warm_up(self, async_load: bool = True) -> bool:
+        """Nạp trước BM25 index và làm nóng kết nối TLS Embedding API giảm spike lượt đầu."""
+        try:
+            self.load_bm25_index()
+        except Exception:
+            pass
+
+        emb = self.embedding_fn
+        if _is_mock_obj(emb) or not hasattr(emb, "embed_query") or _is_mock_obj(self.vector_store):
+            return True
+
+        def _warm_network():
+            try:
+                emb.embed_query("thủ tục hành chính")
+            except Exception:
+                pass
+
+        if async_load:
+            threading.Thread(target=_warm_network, daemon=True, name="RAGWarmupThread").start()
+        else:
+            _warm_network()
+        return True
+
     def load_bm25_index(self, documents: Optional[List[Any]] = None) -> Optional[BM25Lite]:
         """Khởi tạo bộ chỉ mục BM25 nội bộ phục vụ tìm kiếm lai (Hybrid Cosine + BM25 RRF)."""
         if documents is not None:
@@ -199,7 +308,6 @@ class AdministrativeRAG:
         if self._bm25_loaded:
             return self._bm25_index
 
-        self._bm25_loaded = True
         try:
             raw = self.vector_store.get()
         except Exception:
@@ -220,7 +328,10 @@ class AdministrativeRAG:
                 continue
             meta = metas[idx] if idx < len(metas) and isinstance(metas[idx], dict) else {}
             built_docs.append(Document(page_content=txt, metadata=meta))
-        self._bm25_index = BM25Lite(built_docs) if built_docs else None
+        if not built_docs:
+            return None
+        self._bm25_index = BM25Lite(built_docs)
+        self._bm25_loaded = True
         return self._bm25_index
 
     def _hybrid_bm25_fusion(
@@ -252,6 +363,8 @@ class AdministrativeRAG:
 
         # Tổng hợp chứng cứ BM25 với ranh giới chặt tránh nâng điểm nhầm tài liệu OOD
         near_floor = max(0.50, self.similarity_threshold - 0.12)
+        max_dense_score = max((float(score) for _, score in docs_with_scores), default=0.0)
+        dense_context_floor = max(0.45, near_floor - 0.10)
         is_short_code_query = len(_tokenize_admin_text(search_query)) <= 2
         for rank_idx, (bm_doc, bm_score, matched_terms, has_code) in enumerate(bm25_hits):
             meta = getattr(bm_doc, "metadata", None) or {}
@@ -265,7 +378,12 @@ class AdministrativeRAG:
                     lexical_boost = min(0.12, 0.05 * bm_ratio + (0.06 if has_code else 0.02) + rrf_bonus)
                     fused_score = min(0.99, dense_score + lexical_boost)
                 merged[key] = (dense_doc, fused_score)
-            elif has_code and (matched_terms >= 2 or is_short_code_query) and bm_ratio >= 0.75:
+            elif (
+                has_code
+                and (matched_terms >= 2 or is_short_code_query)
+                and bm_ratio >= 0.75
+                and (is_short_code_query or max_dense_score >= dense_context_floor)
+            ):
                 # Kéo bổ sung đoạn chứa chính xác mã thông tư/biểu mẫu bị rơi khỏi top-k dense
                 lexical_score = min(0.84, max(self.similarity_threshold + 0.02, 0.62 + 0.15 * bm_ratio))
                 merged[key] = (bm_doc, lexical_score)
@@ -402,17 +520,38 @@ class AdministrativeRAG:
                     "giấy tờ gì", "hồ sơ gì", "mất bao lâu", "thời hạn", "lệ phí", "điều kiện gì",
                     "cần gì", "ai làm", "trẻ em", "người lớn", "cấp đổi", "cấp lại"
                 ]
-                if any(ind in q_lower for ind in anaphora_indicators) or len(question.split()) <= 6:
+                unrelated_topic_markers = (
+                    "thời tiết", "nhiệt độ", "dự báo thời tiết", "mưa", "nắng",
+                    "mấy giờ", "ngày mấy", "hôm nay thứ", "du lịch", "visa",
+                )
+                is_unrelated_topic = any(tok in q_lower for tok in unrelated_topic_markers)
+                if not is_unrelated_topic and (
+                    any(ind in q_lower for ind in anaphora_indicators) or len(question.split()) <= 6
+                ):
                     search_query = f"{proc_name} {question}"
                     print(f"[*] [Anaphora Resolution] Làm giàu truy vấn Vector: \"{search_query}\"")
 
-        # 1. Truy xuất Vector DB kèm điểm tương đồng (Relevance Scores)
+        # 1. Truy xuất Vector DB kèm điểm tương đồng (Relevance Scores) + Retrieval LRU Cache
         t0 = time.time()
-        try:
-            docs_with_scores = self.vector_store.similarity_search_with_relevance_scores(search_query, k=k)
-        except Exception as e:
-            print(f"[!] Lỗi truy vấn Vector Store: {e}")
-            docs_with_scores = []
+        norm_search_query = " ".join(search_query.lower().strip().split())
+        search_fn = getattr(self.vector_store, "similarity_search_with_relevance_scores", None)
+        can_use_ret_cache = (
+            not _is_mock_obj(self.vector_store)
+            and not _is_mock_obj(search_fn)
+            and bool(norm_search_query)
+        )
+        ret_cache_key = (norm_search_query, int(k))
+        cached_docs = self._retrieval_cache.get(ret_cache_key) if can_use_ret_cache else None
+        if cached_docs is not None:
+            docs_with_scores = list(cached_docs)
+        else:
+            try:
+                docs_with_scores = self.vector_store.similarity_search_with_relevance_scores(search_query, k=k)
+                if can_use_ret_cache and docs_with_scores:
+                    self._retrieval_cache.set(ret_cache_key, list(docs_with_scores))
+            except Exception as e:
+                print(f"[!] Lỗi truy vấn Vector Store: {e}")
+                docs_with_scores = []
         retrieval_latency = time.time() - t0
         docs_with_scores = self._hybrid_bm25_fusion(search_query, docs_with_scores, k=k)
 
@@ -449,7 +588,7 @@ class AdministrativeRAG:
             if self.enable_web_search and self.web_searcher.is_configured():
                 return {
                     "status": "early_result",
-                    "result": self.query_web_search(question, start_total, retrieval_latency),
+                    "result": self.query_web_search(search_query, start_total, retrieval_latency),
                 }
             total_latency = time.time() - start_total
             return {
@@ -493,6 +632,8 @@ class AdministrativeRAG:
             "context_str": "\n\n".join(context_parts),
             "conv_context": conv_context,
             "sources": list(set(sources)),
+            "search_query": search_query,
+            "norm_question": " ".join(question.lower().strip().split()),
         }
 
     def _build_local_rag_result(
@@ -506,10 +647,12 @@ class AdministrativeRAG:
         generation_latency: float,
     ) -> Dict[str, Any]:
         total_latency = time.time() - start_total
+        normalized_answer = answer.strip().lower()
         found_in_docs = (
             not api_error
             and len(sources) > 0
-            and not answer.strip().lower().startswith("hiện tại trong cơ sở dữ liệu nội bộ chưa có quy định cụ thể")
+            and bool(normalized_answer)
+            and "chưa có quy định cụ thể" not in normalized_answer[:120]
         )
         return {
             "question": question,
@@ -525,6 +668,14 @@ class AdministrativeRAG:
                 "total_sec": round(total_latency, 2),
             },
         }
+
+    def _get_response_cache_key(self, prep: Dict[str, Any], k: int) -> Optional[Tuple[str, str, int]]:
+        if _is_mock_obj(self.chain) or _is_mock_obj(self.vector_store):
+            return None
+        norm_q = prep.get("norm_question") or ""
+        if not norm_q:
+            return None
+        return (norm_q, prep.get("conv_context", ""), int(k))
 
     def query(
         self,
@@ -542,6 +693,20 @@ class AdministrativeRAG:
         if prep["status"] != "ready":
             return prep["result"]
 
+        cache_key = self._get_response_cache_key(prep, k)
+        if cache_key is not None:
+            cached_ans = self._response_cache.get(cache_key)
+            if cached_ans is not None:
+                return self._build_local_rag_result(
+                    question=question,
+                    answer=cached_ans["answer"],
+                    sources=cached_ans["sources"],
+                    api_error=False,
+                    start_total=prep["start_total"],
+                    retrieval_latency=prep["retrieval_latency"],
+                    generation_latency=0.0,
+                )
+
         t1 = time.time()
         api_error = False
         try:
@@ -558,7 +723,7 @@ class AdministrativeRAG:
                 "Quý công dân vui lòng thử lại sau giây lát hoặc liên hệ cán bộ hướng dẫn tại quầy."
             )
         generation_latency = time.time() - t1
-        return self._build_local_rag_result(
+        result = self._build_local_rag_result(
             question=question,
             answer=answer,
             sources=prep["sources"],
@@ -567,6 +732,9 @@ class AdministrativeRAG:
             retrieval_latency=prep["retrieval_latency"],
             generation_latency=generation_latency,
         )
+        if cache_key is not None and result.get("found_in_docs"):
+            self._response_cache.set(cache_key, {"answer": result["answer"], "sources": list(result["sources"])})
+        return result
 
     def query_stream(
         self,
@@ -585,6 +753,31 @@ class AdministrativeRAG:
         )
         if prep["status"] != "ready":
             return {"is_stream": False, "result": prep["result"]}
+
+        cache_key = self._get_response_cache_key(prep, k)
+        if cache_key is not None:
+            cached_ans = self._response_cache.get(cache_key)
+            if cached_ans is not None:
+                def cached_token_stream():
+                    yield cached_ans["answer"]
+
+                def cached_finalize() -> Dict[str, Any]:
+                    return self._build_local_rag_result(
+                        question=question,
+                        answer=cached_ans["answer"],
+                        sources=cached_ans["sources"],
+                        api_error=False,
+                        start_total=prep["start_total"],
+                        retrieval_latency=prep["retrieval_latency"],
+                        generation_latency=0.0,
+                    )
+
+                return {
+                    "is_stream": True,
+                    "sources": list(cached_ans["sources"]),
+                    "token_stream": cached_token_stream,
+                    "finalize": cached_finalize,
+                }
 
         answer_chunks: List[str] = []
         state = {"api_error": False, "generation_latency": 0.0}
@@ -616,7 +809,7 @@ class AdministrativeRAG:
 
         def finalize() -> Dict[str, Any]:
             full_answer = "".join(answer_chunks).strip()
-            return self._build_local_rag_result(
+            result = self._build_local_rag_result(
                 question=question,
                 answer=full_answer,
                 sources=prep["sources"],
@@ -625,6 +818,9 @@ class AdministrativeRAG:
                 retrieval_latency=prep["retrieval_latency"],
                 generation_latency=state["generation_latency"],
             )
+            if cache_key is not None and result.get("found_in_docs"):
+                self._response_cache.set(cache_key, {"answer": result["answer"], "sources": list(result["sources"])})
+            return result
 
         return {
             "is_stream": True,

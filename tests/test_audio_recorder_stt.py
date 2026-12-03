@@ -172,7 +172,7 @@ class TestAudioRecorderAndSTT(unittest.TestCase):
                 self.assertEqual(res["text"], kw)
 
             echo_seg = MagicMock(
-                text="Hỏi đáp thủ tục hành chính tại UBND về căn cước, VNeID.",
+                text=SpeechToText.DEFAULT_ADMIN_PROMPT,
                 no_speech_prob=0.1,
                 avg_logprob=-0.3,
             )
@@ -204,6 +204,50 @@ class TestAudioRecorderAndSTT(unittest.TestCase):
         processed = rec_idx.post_process_audio(speech, save_last=False)
         body = processed[4800:-4800]
         self.assertGreater(float(np.median(np.abs(body))), 0.85)
+
+    def test_12_stt_beam_size_vad_config_and_warmup(self):
+        """12. Kiểm tra cấu hình beam_size/vad_filter và hàm warm_up kernel."""
+        with patch.object(SpeechToText, "_load_model"):
+            stt = SpeechToText(beam_size=2, vad_filter=False)
+            stt.model = MagicMock()
+            seg = MagicMock(text="làm thẻ căn cước", no_speech_prob=0.02, avg_logprob=-0.1)
+            stt.model.transcribe.return_value = ([seg], MagicMock(language="vi", language_probability=0.99, duration=1.5))
+
+            self.assertTrue(stt.warm_up(async_load=False))
+            res = stt.transcribe(np.ones(16000, dtype=np.float32) * 0.2)
+            self.assertEqual(res["text"], "Làm thẻ căn cước")
+            _, kwargs = stt.model.transcribe.call_args
+            self.assertEqual(kwargs.get("beam_size"), 2)
+            self.assertFalse(kwargs.get("vad_filter"))
+
+    def test_13_stt_serializes_concurrent_warmup_and_transcribe(self):
+        """13. Kiểm tra warm_up() và transcribe() không chạy đè đồng thời lên WhisperModel."""
+        import threading
+        import time as _time
+
+        active = {"count": 0, "max_overlap": 0}
+        count_lock = threading.Lock()
+
+        def slow_transcribe(*args, **kwargs):
+            with count_lock:
+                active["count"] += 1
+                active["max_overlap"] = max(active["max_overlap"], active["count"])
+            _time.sleep(0.05)
+            with count_lock:
+                active["count"] -= 1
+            seg = MagicMock(text="xin chào", no_speech_prob=0.01, avg_logprob=-0.1)
+            return ([seg], MagicMock(language="vi", language_probability=0.99, duration=0.5))
+
+        with patch.object(SpeechToText, "_load_model"):
+            stt = SpeechToText()
+            stt.model = MagicMock()
+            stt.model.transcribe.side_effect = slow_transcribe
+
+            stt.warm_up(async_load=True)
+            res = stt.transcribe(np.ones(8000, dtype=np.float32) * 0.2)
+            _time.sleep(0.08)
+            self.assertEqual(active["max_overlap"], 1)
+            self.assertEqual(res["text"], "Xin chào")
 
 
 if __name__ == "__main__":
