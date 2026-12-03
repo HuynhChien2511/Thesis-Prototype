@@ -219,13 +219,15 @@ class VoiceAgentPipeline:
                 fut_rag = boot_pool.submit(_init_rag)
                 fut_vision = boot_pool.submit(_init_vision) if self.vision_enabled else None
 
+                # Bắt đầu prewarm Piper ONNX song song ngay từ t=0 trước khi nạp các module CPU khác
+                self.tts = TextToSpeech(voice=TTS_VOICE)
+                if self.tts_enabled and hasattr(self.tts, "warm_up"):
+                    self.tts.warm_up(async_load=True)
+
                 self.recorder = AudioRecorder()
                 self.guardrail = GuardrailManager()
                 print("[3b] 💬 Đang nạp Bộ quản lý Phiên đàm thoại Đa lượt & Phát hiện Mơ hồ...")
                 self.dialogue_mgr = DialogueSessionManager(max_history_turns=5, db_path=session_db_path)
-                self.tts = TextToSpeech(voice=TTS_VOICE)
-                if self.tts_enabled and hasattr(self.tts, "warm_up"):
-                    self.tts.warm_up(async_load=True)
 
                 if fut_vision is not None:
                     try:
@@ -446,9 +448,6 @@ class VoiceAgentPipeline:
         Phát TTS kèm luồng giám sát Barge-in (Micro năng lượng cao) khi full-duplex được bật.
         """
         self._barge_in_event.clear()
-        monitor_stop = threading.Event()
-        monitor_thread = None
-
         use_monitor = (
             self.barge_in_enabled
             and self.tts_enabled
@@ -456,15 +455,19 @@ class VoiceAgentPipeline:
             and self.recorder is not None
             and hasattr(self.recorder, "start_barge_in_monitor")
         )
-        if use_monitor:
-            try:
-                monitor_thread = self.recorder.start_barge_in_monitor(
-                    on_barge_in=lambda: self.interrupt_speaking_on_barge_in(reason="mic_vad"),
-                    stop_event=monitor_stop,
-                )
-            except Exception as exc:
-                print(f"[!] Không thể khởi chạy mic barge-in monitor: {exc}")
-                monitor_thread = None
+        if not use_monitor:
+            return speak_callable(*args, **kwargs)
+
+        monitor_stop = threading.Event()
+        monitor_thread = None
+        try:
+            monitor_thread = self.recorder.start_barge_in_monitor(
+                on_barge_in=lambda: self.interrupt_speaking_on_barge_in(reason="mic_vad"),
+                stop_event=monitor_stop,
+            )
+        except Exception as exc:
+            print(f"[!] Không thể khởi chạy mic barge-in monitor: {exc}")
+            monitor_thread = None
 
         try:
             return speak_callable(*args, **kwargs)

@@ -180,6 +180,56 @@ class TestStreamingTTS(unittest.TestCase):
             if dummy_file.exists():
                 dummy_file.unlink()
 
+    def test_9_iter_stream_sentences_first_clause_split_and_guards(self):
+        """Kiểm tra tách sớm mệnh đề đầu tiên ở dấu phẩy tự nhiên đồng thời bảo vệ danh sách/số/ngoặc."""
+        # 1. Tách sớm câu dài tại ranh giới mệnh đề tự nhiên (>= 40 ký tự), không tách ở 'xã,' hay '(...)'
+        tokens = [
+            "Bạn có thể nộp hồ sơ tại Ủy ban nhân dân cấp xã, phường, ",
+            "hoặc nộp trực tuyến qua Cổng dịch vụ công Quốc gia, ",
+            "nếu tài khoản VNeID đã định danh mức hai (bao gồm 50,000 đồng nếu có). ",
+            "Thời gian xử lý là ba ngày làm việc.",
+        ]
+        clauses = list(iter_stream_sentences(iter(tokens), min_chars=25, first_clause_min_chars=40))
+        self.assertGreaterEqual(len(clauses), 3)
+        self.assertTrue(clauses[0].endswith("cấp xã, phường,") is False)
+        self.assertIn("Quốc gia,", clauses[0])
+        self.assertEqual(clauses[-1], "Thời gian xử lý là ba ngày làm việc.")
+
+        # 2. Không tách ở dấu phẩy trong số có dấu phẩy hoặc trong ngoặc đơn
+        paren_tokens = [
+            "Thủ tục cấp đổi (áp dụng cho thẻ hỏng, rách, mờ thông tin) hoàn toàn miễn phí. ",
+            "Quý khách liên hệ quầy một cửa.",
+        ]
+        paren_clauses = list(iter_stream_sentences(iter(paren_tokens), min_chars=25, first_clause_min_chars=25))
+        self.assertEqual(len(paren_clauses), 2)
+        self.assertIn("miễn phí.", paren_clauses[0])
+
+    def test_10_speak_from_token_stream_local_direct_fast_path(self):
+        """Kiểm tra chế độ engine_mode='local' gọi thẳng local_engine.synthesize cho cả câu đầu và bỏ qua play khi silent."""
+        tts = TextToSpeech(engine_mode="local")
+        dummy_wav = PROTOTYPE_DIR / "tests" / "test_dummy_local_fast.wav"
+        dummy_wav.write_bytes(b"RIFF" + b"\x00" * 600)
+        try:
+            def tok_gen():
+                yield "Thủ tục này được miễn lệ phí hoàn toàn. Căn cứ Luật Căn cước năm 2023."
+
+            local_res = {
+                "audio_path": dummy_wav,
+                "cleaned_text": "ok",
+                "latency_sec": 0.01,
+                "engine": "piper_onnx",
+            }
+            with patch.object(tts.local_engine, "synthesize", return_value=local_res) as mock_local, \
+                 patch.object(tts, "play") as mock_play:
+                res = tts.speak_from_token_stream(tok_gen(), play_audio=False)
+            self.assertEqual(mock_local.call_count, 2)
+            mock_play.assert_not_called()
+            self.assertFalse(res["is_fallback"])
+            self.assertEqual(res["audio_path"], dummy_wav)
+        finally:
+            if dummy_wav.exists():
+                dummy_wav.unlink()
+
 
 if __name__ == "__main__":
     unittest.main()

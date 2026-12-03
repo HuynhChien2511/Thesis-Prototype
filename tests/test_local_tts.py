@@ -156,6 +156,40 @@ class TestLocalTTS(unittest.TestCase):
         self.assertEqual(fake_voice.calls, 1)
         self.assertEqual(out1.read_bytes(), out2.read_bytes())
 
+    def test_local_tts_unique_paths_pre_normalized_and_long_cache(self):
+        """TC-L09: Kiểm tra chống trùng tên file trong <1ms, cờ pre_normalized, và cache tới 512 ký tự."""
+        import src.audio.local_tts as local_tts_mod
+
+        class FakePiperVoice:
+            def __init__(self):
+                self.calls = 0
+
+            def synthesize_wav(self, text, wav_file):
+                self.calls += 1
+                wav_file.setnchannels(1)
+                wav_file.setsampwidth(2)
+                wav_file.setframerate(22050)
+                wav_file.writeframes(b"\x01\x00" * 800)
+
+        engine = LocalTTSEngine()
+        fake_voice = FakePiperVoice()
+        engine._piper_voice = fake_voice
+        long_text = (
+            "Công dân từ đủ mười bốn tuổi trở lên thực hiện thủ tục cấp mới thẻ căn cước tại cơ quan công an "
+            "hoặc nộp trực tuyến qua Cổng dịch vụ công quốc gia, thời hạn giải quyết bảy ngày làm việc."
+        )
+        self.assertGreater(len(long_text), 170)
+
+        with patch.object(local_tts_mod, "DATA_DIR", self.tmp_root), \
+             patch.object(engine, "_check_piper_availability", return_value=True):
+            r1 = engine.synthesize(long_text, output_path=None, pre_normalized=True)
+            r2 = engine.synthesize(long_text, output_path=None, pre_normalized=True)
+
+        self.assertEqual(fake_voice.calls, 1)
+        self.assertNotEqual(r1["audio_path"], r2["audio_path"])
+        self.assertTrue(Path(r1["audio_path"]).exists())
+        self.assertTrue(Path(r2["audio_path"]).exists())
+
 
 if __name__ == "__main__":
     unittest.main()

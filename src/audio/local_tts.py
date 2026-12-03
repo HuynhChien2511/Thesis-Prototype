@@ -9,7 +9,9 @@ Hỗ trợ Kiến trúc Hybrid Dual-Engine TTS:
 Không phụ thuộc internet, độ trễ thời gian thực (RTF < 0.1s trên CPU), chống treo ngắt luồng.
 """
 import io
+import itertools
 import os
+import struct
 import sys
 import time
 import threading
@@ -17,7 +19,7 @@ import subprocess
 import shutil
 from collections import OrderedDict
 from pathlib import Path
-from typing import Optional, Dict, Any, Union
+from typing import Optional, Dict, Any, Union, List
 
 # Đảm bảo in tiếng Việt UTF-8 chuẩn trên Windows
 if sys.stdout.encoding != 'utf-8':
@@ -125,6 +127,12 @@ class LocalTTSEngine:
     Tự động lựa chọn và luân chuyển giữa các công nghệ offline khả dụng trên máy.
     """
 
+    _DEFAULT_WARMUP_TEXT = (
+        "Cấp mới thẻ căn cước công dân lần đầu cho công dân từ đủ mười bốn tuổi "
+        "được miễn lệ phí tại bộ phận Một cửa hoặc qua Cổng dịch vụ công."
+    )
+    _CLEANUP_INTERVAL_SEC = 20.0
+
     def __init__(
         self,
         model_path: Optional[Union[str, Path]] = None,
@@ -137,9 +145,103 @@ class LocalTTSEngine:
         self._warm_thread: Optional[threading.Thread] = None
         self._wav_cache: "OrderedDict[str, bytes]" = OrderedDict()
         self._wav_cache_lock = threading.Lock()
-        self._wav_cache_max_entries = 64
+        self._wav_cache_max_entries = 128
+        self._wav_cache_max_chars = 512
+        self._file_seq = itertools.count(1)
+        self._piper_cli_checked = False
+        self._piper_cli_path: Optional[str] = None
+        self._last_cleanup_ts = 0.0
+        self._cleanup_lock = threading.Lock()
+        self._cleanup_running = False
         self.piper_available = self._check_piper_availability()
         self.sapi_available = self._check_sapi_availability()
+
+    @staticmethod
+    def _write_bytes_fast(path: Path, data: bytes) -> None:
+        try:
+            path.write_bytes(data)
+        except FileNotFoundError:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+
+    @staticmethod
+    def _synthesize_piper_wav_bytes_direct(voice: Any, text: str) -> bytes:
+        """Tổng hợp trực tiếp PCM int16 + header RIFF/WAVE trên RAM, bỏ qua vòng ghi đĩa thừa."""
+        import numpy as np
+
+        pcm_chunks: List[bytes] = []
+        for phonemes in voice.phonemize(text):
+            if not phonemes:
+                continue
+            phoneme_ids = voice.phonemes_to_ids(phonemes)
+            audio = voice.phoneme_ids_to_audio(phoneme_ids)
+            max_val = float(np.max(np.abs(audio)))
+            if max_val < 1e-8:
+                pcm = np.zeros(audio.shape, dtype=np.int16)
+            else:
+                scale = 32767.0 / max_val
+                pcm = np.clip(audio * scale, -32767.0, 32767.0).astype(np.int16)
+            pcm_chunks.append(pcm.tobytes())
+
+        if not pcm_chunks:
+            return b""
+        pcm_bytes = pcm_chunks[0] if len(pcm_chunks) == 1 else b"".join(pcm_chunks)
+        sr = int(voice.config.sample_rate)
+        data_size = len(pcm_bytes)
+        header = struct.pack(
+            "<4sI4s4sIHHIIHH4sI",
+            b"RIFF",
+            36 + data_size,
+            b"WAVE",
+            b"fmt ",
+            16,
+            1,
+            1,
+            sr,
+            sr * 2,
+            2,
+            16,
+            b"data",
+            data_size,
+        )
+        return header + pcm_bytes
+
+    def _synthesize_voice_to_wav_bytes(self, voice: Any, text: str) -> bytes:
+        """Tổng hợp giọng nói Piper sang bytes WAV hoàn chỉnh trong bộ nhớ."""
+        if type(voice).__module__.startswith("piper.") and hasattr(voice, "phoneme_ids_to_audio"):
+            return self._synthesize_piper_wav_bytes_direct(voice, text)
+
+        import wave
+
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wav_file:
+            if hasattr(voice, "synthesize_wav"):
+                voice.synthesize_wav(text, wav_file)
+            else:
+                voice.synthesize(text, wav_file)
+        return buf.getvalue()
+
+    def _schedule_cache_cleanup(self, wrote_to_data_dir: bool) -> None:
+        """Dọn file cache cũ bất đồng bộ ngoài đường găng TTFA (giới hạn tần suất mỗi 20s)."""
+        if not wrote_to_data_dir:
+            return
+        now = time.monotonic()
+        if (now - self._last_cleanup_ts) < self._CLEANUP_INTERVAL_SEC:
+            return
+        with self._cleanup_lock:
+            if self._cleanup_running or (now - self._last_cleanup_ts) < self._CLEANUP_INTERVAL_SEC:
+                return
+            self._cleanup_running = True
+            self._last_cleanup_ts = now
+
+        def _run_bg_cleanup():
+            try:
+                cleanup_tts_cache()
+            finally:
+                with self._cleanup_lock:
+                    self._cleanup_running = False
+
+        threading.Thread(target=_run_bg_cleanup, daemon=True, name="TTSCacheCleanup").start()
 
     def _get_piper_voice(self):
         """Khởi tạo và giữ bộ nhớ đệm (cache) cho PiperVoice model để đạt tốc độ RTF < 0.1s (Thread-safe)."""
@@ -151,15 +253,9 @@ class LocalTTSEngine:
                     from piper.voice import PiperVoice
                     if self.model_path.exists() and self.config_path.exists():
                         voice = PiperVoice.load(str(self.model_path), config_path=str(self.config_path))
-                        # Pre-warm ONNX Runtime buffer cho lượt phát đầu tiên mượt hơn
+                        # Pre-warm ONNX Runtime arena với câu hành chính tiêu chuẩn tránh spike ở lượt đầu
                         try:
-                            import wave
-                            warm_buf = io.BytesIO()
-                            with wave.open(warm_buf, "wb") as wf:
-                                if hasattr(voice, "synthesize_wav"):
-                                    voice.synthesize_wav("xin chào", wf)
-                                else:
-                                    voice.synthesize("xin chào", wf)
+                            self._synthesize_voice_to_wav_bytes(voice, self._DEFAULT_WARMUP_TEXT)
                         except Exception:
                             pass
                         self._piper_voice = voice
@@ -185,22 +281,33 @@ class LocalTTSEngine:
             return True
         return self._get_piper_voice() is not None
 
+    def _get_piper_cli(self) -> Optional[str]:
+        if not self._piper_cli_checked:
+            self._piper_cli_path = shutil.which("piper")
+            self._piper_cli_checked = True
+        return self._piper_cli_path
+
     def _check_piper_availability(self) -> bool:
         """Kiểm tra xem mô hình Piper ONNX tiếng Việt và công cụ Piper có sẵn sàng không."""
         # 1. Kiểm tra file model ONNX và config JSON
-        has_model = self.model_path.exists() and self.model_path.stat().st_size > 1000
-        has_json = self.config_path.exists() and self.config_path.stat().st_size > 50
+        try:
+            has_model = self.model_path.is_file() and self.model_path.stat().st_size > 1000
+            has_json = self.config_path.is_file() and self.config_path.stat().st_size > 50
+        except OSError:
+            return False
+        if not (has_model and has_json):
+            return False
 
-        # 2. Kiểm tra xem lệnh `piper` có trên PATH hoặc thư viện python `piper` có cài đặt không
-        has_piper_cmd = shutil.which("piper") is not None
-        has_piper_py = False
+        # 2. Ưu tiên kiểm tra thư viện Python `piper` trong bộ nhớ (tránh shutil.which quét PATH tốn 30-45ms/lượt)
+        if "piper" in sys.modules:
+            return True
         try:
             import piper  # noqa: F401
-            has_piper_py = True
+            return True
         except ImportError:
             pass
 
-        return (has_model and has_json) and (has_piper_cmd or has_piper_py)
+        return self._get_piper_cli() is not None
 
     def _check_sapi_availability(self) -> bool:
         """Kiểm tra xem hệ điều hành Windows có sẵn trình phát giọng nói SAPI5 không."""
@@ -222,39 +329,35 @@ class LocalTTSEngine:
         }
 
     def synthesize_piper(self, text: str, output_path: Path) -> bool:
-        """Tổng hợp âm thanh bằng Piper ONNX tiếng Việt sang file WAV."""
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        # Phương thức 1: Sử dụng thư viện Python `piper` + LRU WAV Cache cho câu ngắn lặp lại
+        """Tổng hợp âm thanh bằng Piper ONNX tiếng Việt sang file WAV (tổng hợp trên RAM + LRU cache)."""
+        # Phương thức 1: Sử dụng thư viện Python `piper` + LRU WAV Cache cho câu lặp lại
         try:
             voice = self._get_piper_voice()
             if voice:
                 is_mock_voice = hasattr(voice, "assert_called") or "unittest.mock" in type(voice).__module__
-                cache_key = text.strip() if (not is_mock_voice and len(text) <= 220) else None
+                cache_key = (
+                    text.strip()
+                    if (not is_mock_voice and len(text) <= self._wav_cache_max_chars)
+                    else None
+                )
                 if cache_key:
                     with self._wav_cache_lock:
                         cached_bytes = self._wav_cache.get(cache_key)
                         if cached_bytes is not None:
                             self._wav_cache.move_to_end(cache_key)
-                            output_path.write_bytes(cached_bytes)
-                            return True
+                    if cached_bytes is not None:
+                        self._write_bytes_fast(output_path, cached_bytes)
+                        return True
 
-                import wave
-                with wave.open(str(output_path), "wb") as wav_file:
-                    if hasattr(voice, "synthesize_wav"):
-                        voice.synthesize_wav(text, wav_file)
-                    else:
-                        voice.synthesize(text, wav_file)
-                if output_path.exists() and output_path.stat().st_size > 500:
+                raw_bytes = self._synthesize_voice_to_wav_bytes(voice, text)
+                if len(raw_bytes) > 500:
+                    self._write_bytes_fast(output_path, raw_bytes)
                     if cache_key:
-                        try:
-                            raw_bytes = output_path.read_bytes()
-                            with self._wav_cache_lock:
-                                self._wav_cache[cache_key] = raw_bytes
-                                self._wav_cache.move_to_end(cache_key)
-                                while len(self._wav_cache) > self._wav_cache_max_entries:
-                                    self._wav_cache.popitem(last=False)
-                        except Exception:
-                            pass
+                        with self._wav_cache_lock:
+                            self._wav_cache[cache_key] = raw_bytes
+                            self._wav_cache.move_to_end(cache_key)
+                            while len(self._wav_cache) > self._wav_cache_max_entries:
+                                self._wav_cache.popitem(last=False)
                     return True
         except Exception as e:
             print(f"[!] Lỗi tổng hợp Piper Python API: {e}")
@@ -265,8 +368,9 @@ class LocalTTSEngine:
                     pass
 
         # Phương thức 2: Fallback sang CLI `piper`
-        piper_cmd = shutil.which("piper")
+        piper_cmd = self._get_piper_cli() or shutil.which("piper")
         if piper_cmd:
+            output_path.parent.mkdir(parents=True, exist_ok=True)
             proc = None
             try:
                 cmd = [
@@ -353,17 +457,18 @@ class LocalTTSEngine:
     def synthesize(
         self,
         text: str,
-        output_path: Optional[Union[str, Path]] = None
+        output_path: Optional[Union[str, Path]] = None,
+        pre_normalized: bool = False,
     ) -> Dict[str, Any]:
         """
         Điểm gọi tổng hợp chính cho Local TTS:
-        1. Chuẩn hóa câu nói (tẩy Markdown, đọc số tiền, ngày tháng).
+        1. Chuẩn hóa câu nói (tẩy Markdown, đọc số tiền, ngày tháng) nếu chưa pre-normalized.
         2. Thử Piper ONNX tiếng Việt nếu có model.
         3. Thử Windows SAPI nếu không có Piper.
         4. Fallback sang âm báo hòa âm Chime nếu mọi engine cục bộ đều không khả dụng.
         """
         start_time = time.time()
-        cleaned_text = normalize_for_tts(text)
+        cleaned_text = text.strip() if pre_normalized else normalize_for_tts(text)
         if not cleaned_text:
             return {
                 "audio_path": None,
@@ -372,17 +477,17 @@ class LocalTTSEngine:
                 "engine": "none"
             }
 
+        wrote_to_data_dir = output_path is None
         if output_path:
             target_path = Path(output_path)
         else:
-            target_path = DATA_DIR / f"local_tts_{int(time.time()*1000)}.wav"
-        target_path.parent.mkdir(parents=True, exist_ok=True)
+            target_path = DATA_DIR / f"local_tts_{int(time.time() * 1000)}_{next(self._file_seq)}.wav"
 
         # 1. Thử Piper ONNX Engine
         if self._check_piper_availability():
             success = self.synthesize_piper(cleaned_text, target_path)
             if success:
-                cleanup_tts_cache()
+                self._schedule_cache_cleanup(wrote_to_data_dir)
                 latency = round(time.time() - start_time, 2)
                 return {
                     "audio_path": target_path,
@@ -395,7 +500,7 @@ class LocalTTSEngine:
         if self.sapi_available:
             success = self.synthesize_sapi(cleaned_text, target_path)
             if success:
-                cleanup_tts_cache()
+                self._schedule_cache_cleanup(wrote_to_data_dir)
                 latency = round(time.time() - start_time, 2)
                 return {
                     "audio_path": target_path,
@@ -406,7 +511,7 @@ class LocalTTSEngine:
 
         # 3. Fallback sang âm báo Chime cục bộ chuẩn Python (không bao giờ lỗi)
         chime_path = generate_offline_chime(target_path)
-        cleanup_tts_cache()
+        self._schedule_cache_cleanup(wrote_to_data_dir)
         latency = round(time.time() - start_time, 2)
         return {
             "audio_path": chime_path,
