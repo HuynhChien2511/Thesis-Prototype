@@ -1,0 +1,363 @@
+﻿category,metric,run_idx,value,unit,direction,notes
+Startup,VoiceAgentPipeline Init (vision=False),1,4224.065,ms,lower_is_better,
+Startup,VoiceAgentPipeline Init + Warmup Settled (vision=False),1,5922.7641,ms,lower_is_better,
+Local_NLU,Guardrail Classification Accuracy,1,100.0,%,higher_is_better,
+Local_NLU,Ambiguity L1 Accuracy,1,100.0,%,higher_is_better,
+Local_NLU,Guardrail evaluate,1,0.0386,ms,lower_is_better,
+Local_NLU,Ambiguity + DST Layer 1,1,0.0079,ms,lower_is_better,
+Local_NLU,TextNormalizer + split_sentences,1,0.2575,ms,lower_is_better,
+Local_NLU,BM25Lite Search (CPU),1,0.0747,ms,lower_is_better,
+Local_NLU,Guardrail evaluate,2,0.0206,ms,lower_is_better,
+Local_NLU,Ambiguity + DST Layer 1,2,0.0079,ms,lower_is_better,
+Local_NLU,TextNormalizer + split_sentences,2,0.2278,ms,lower_is_better,
+Local_NLU,BM25Lite Search (CPU),2,0.1288,ms,lower_is_better,
+Local_NLU,Guardrail evaluate,3,0.0292,ms,lower_is_better,
+Local_NLU,Ambiguity + DST Layer 1,3,0.0199,ms,lower_is_better,
+Local_NLU,TextNormalizer + split_sentences,3,0.2401,ms,lower_is_better,
+Local_NLU,BM25Lite Search (CPU),3,0.1091,ms,lower_is_better,
+Local_NLU,Guardrail evaluate,4,0.0184,ms,lower_is_better,
+Local_NLU,Ambiguity + DST Layer 1,4,0.0077,ms,lower_is_better,
+Local_NLU,TextNormalizer + split_sentences,4,0.2392,ms,lower_is_better,
+Local_NLU,BM25Lite Search (CPU),4,0.1777,ms,lower_is_better,
+Local_NLU,Guardrail evaluate,5,0.0265,ms,lower_is_better,
+Local_NLU,Ambiguity + DST Layer 1,5,0.0097,ms,lower_is_better,
+Local_NLU,TextNormalizer + split_sentences,5,0.2335,ms,lower_is_better,
+Local_NLU,BM25Lite Search (CPU),5,0.1526,ms,lower_is_better,
+Local_NLU,Guardrail evaluate,6,0.0261,ms,lower_is_better,
+Local_NLU,Ambiguity + DST Layer 1,6,0.0113,ms,lower_is_better,
+Local_NLU,TextNormalizer + split_sentences,6,0.2276,ms,lower_is_better,
+Local_NLU,BM25Lite Search (CPU),6,0.1206,ms,lower_is_better,
+Local_NLU,Guardrail evaluate,7,0.0065,ms,lower_is_better,
+Local_NLU,Ambiguity + DST Layer 1,7,0.009,ms,lower_is_better,
+Local_NLU,TextNormalizer + split_sentences,7,0.2536,ms,lower_is_better,
+Local_NLU,BM25Lite Search (CPU),7,0.225,ms,lower_is_better,
+Local_NLU,Guardrail evaluate,8,0.0105,ms,lower_is_better,
+Local_NLU,Ambiguity + DST Layer 1,8,0.0159,ms,lower_is_better,
+Local_NLU,TextNormalizer + split_sentences,8,0.2669,ms,lower_is_better,
+Local_NLU,BM25Lite Search (CPU),8,0.2002,ms,lower_is_better,
+Local_NLU,Guardrail evaluate,9,0.0183,ms,lower_is_better,
+Local_NLU,Ambiguity + DST Layer 1,9,0.0161,ms,lower_is_better,
+Local_NLU,TextNormalizer + split_sentences,9,0.2497,ms,lower_is_better,
+Local_NLU,BM25Lite Search (CPU),9,0.0541,ms,lower_is_better,
+Local_NLU,Guardrail evaluate,10,0.0348,ms,lower_is_better,
+Local_NLU,Ambiguity + DST Layer 1,10,0.0098,ms,lower_is_better,
+Local_NLU,TextNormalizer + split_sentences,10,0.2375,ms,lower_is_better,
+Local_NLU,BM25Lite Search (CPU),10,0.125,ms,lower_is_better,
+Local_NLU,Guardrail evaluate,11,0.032,ms,lower_is_better,
+Local_NLU,Ambiguity + DST Layer 1,11,0.0127,ms,lower_is_better,
+Local_NLU,TextNormalizer + split_sentences,11,0.2472,ms,lower_is_better,
+Local_NLU,BM25Lite Search (CPU),11,0.1155,ms,lower_is_better,
+Local_NLU,Guardrail evaluate,12,0.0209,ms,lower_is_better,
+Local_NLU,Ambiguity + DST Layer 1,12,0.0162,ms,lower_is_better,
+Local_NLU,TextNormalizer + split_sentences,12,0.2476,ms,lower_is_better,
+Local_NLU,BM25Lite Search (CPU),12,0.1857,ms,lower_is_better,
+Local_NLU,Guardrail evaluate,13,0.0342,ms,lower_is_better,
+Local_NLU,Ambiguity + DST Layer 1,13,0.0086,ms,lower_is_better,
+Local_NLU,TextNormalizer + split_sentences,13,0.2979,ms,lower_is_better,
+Local_NLU,BM25Lite Search (CPU),13,0.1693,ms,lower_is_better,
+Local_NLU,Guardrail evaluate,14,0.0216,ms,lower_is_better,
+Local_NLU,Ambiguity + DST Layer 1,14,0.0083,ms,lower_is_better,
+Local_NLU,TextNormalizer + split_sentences,14,0.3549,ms,lower_is_better,
+Local_NLU,BM25Lite Search (CPU),14,0.1478,ms,lower_is_better,
+Local_NLU,Guardrail evaluate,15,0.0431,ms,lower_is_better,
+Local_NLU,Ambiguity + DST Layer 1,15,0.0166,ms,lower_is_better,
+Local_NLU,TextNormalizer + split_sentences,15,0.2963,ms,lower_is_better,
+Local_NLU,BM25Lite Search (CPU),15,0.2449,ms,lower_is_better,
+Local_NLU,Guardrail evaluate,16,0.0344,ms,lower_is_better,
+Local_NLU,Ambiguity + DST Layer 1,16,0.0097,ms,lower_is_better,
+Local_NLU,TextNormalizer + split_sentences,16,0.2906,ms,lower_is_better,
+Local_NLU,BM25Lite Search (CPU),16,0.2423,ms,lower_is_better,
+Local_NLU,Guardrail evaluate,17,0.0083,ms,lower_is_better,
+Local_NLU,Ambiguity + DST Layer 1,17,0.0119,ms,lower_is_better,
+Local_NLU,TextNormalizer + split_sentences,17,0.2753,ms,lower_is_better,
+Local_NLU,BM25Lite Search (CPU),17,0.0573,ms,lower_is_better,
+Local_NLU,Guardrail evaluate,18,0.0063,ms,lower_is_better,
+Local_NLU,Ambiguity + DST Layer 1,18,0.02,ms,lower_is_better,
+Local_NLU,TextNormalizer + split_sentences,18,0.2892,ms,lower_is_better,
+Local_NLU,BM25Lite Search (CPU),18,0.1261,ms,lower_is_better,
+Local_NLU,Guardrail evaluate,19,0.0201,ms,lower_is_better,
+Local_NLU,Ambiguity + DST Layer 1,19,0.0061,ms,lower_is_better,
+Local_NLU,TextNormalizer + split_sentences,19,0.2767,ms,lower_is_better,
+Local_NLU,BM25Lite Search (CPU),19,0.1207,ms,lower_is_better,
+Local_NLU,Guardrail evaluate,20,0.0362,ms,lower_is_better,
+Local_NLU,Ambiguity + DST Layer 1,20,0.008,ms,lower_is_better,
+Local_NLU,TextNormalizer + split_sentences,20,0.2722,ms,lower_is_better,
+Local_NLU,BM25Lite Search (CPU),20,0.1888,ms,lower_is_better,
+Local_NLU,Guardrail evaluate,21,0.0323,ms,lower_is_better,
+Local_NLU,Ambiguity + DST Layer 1,21,0.0133,ms,lower_is_better,
+Local_NLU,TextNormalizer + split_sentences,21,0.2728,ms,lower_is_better,
+Local_NLU,BM25Lite Search (CPU),21,0.1646,ms,lower_is_better,
+Local_NLU,Guardrail evaluate,22,0.022,ms,lower_is_better,
+Local_NLU,Ambiguity + DST Layer 1,22,0.0089,ms,lower_is_better,
+Local_NLU,TextNormalizer + split_sentences,22,0.2663,ms,lower_is_better,
+Local_NLU,BM25Lite Search (CPU),22,0.1272,ms,lower_is_better,
+Local_NLU,Guardrail evaluate,23,0.0323,ms,lower_is_better,
+Local_NLU,Ambiguity + DST Layer 1,23,0.0117,ms,lower_is_better,
+Local_NLU,TextNormalizer + split_sentences,23,0.2872,ms,lower_is_better,
+Local_NLU,BM25Lite Search (CPU),23,0.2678,ms,lower_is_better,
+Local_NLU,Guardrail evaluate,24,0.0443,ms,lower_is_better,
+Local_NLU,Ambiguity + DST Layer 1,24,0.0244,ms,lower_is_better,
+Local_NLU,TextNormalizer + split_sentences,24,0.3169,ms,lower_is_better,
+Local_NLU,BM25Lite Search (CPU),24,0.2617,ms,lower_is_better,
+Local_NLU,Guardrail evaluate,25,0.0408,ms,lower_is_better,
+Local_NLU,Ambiguity + DST Layer 1,25,0.0089,ms,lower_is_better,
+Local_NLU,TextNormalizer + split_sentences,25,0.3229,ms,lower_is_better,
+Local_NLU,BM25Lite Search (CPU),25,0.0773,ms,lower_is_better,
+Local_NLU,Guardrail evaluate,26,0.0455,ms,lower_is_better,
+Local_NLU,Ambiguity + DST Layer 1,26,0.0126,ms,lower_is_better,
+Local_NLU,TextNormalizer + split_sentences,26,0.2712,ms,lower_is_better,
+Local_NLU,BM25Lite Search (CPU),26,0.1422,ms,lower_is_better,
+Local_NLU,Guardrail evaluate,27,0.0088,ms,lower_is_better,
+Local_NLU,Ambiguity + DST Layer 1,27,0.0159,ms,lower_is_better,
+Local_NLU,TextNormalizer + split_sentences,27,0.2774,ms,lower_is_better,
+Local_NLU,BM25Lite Search (CPU),27,0.1254,ms,lower_is_better,
+Local_NLU,Guardrail evaluate,28,0.0067,ms,lower_is_better,
+Local_NLU,Ambiguity + DST Layer 1,28,0.0088,ms,lower_is_better,
+Local_NLU,TextNormalizer + split_sentences,28,0.2722,ms,lower_is_better,
+Local_NLU,BM25Lite Search (CPU),28,0.1831,ms,lower_is_better,
+Local_NLU,Guardrail evaluate,29,0.0158,ms,lower_is_better,
+Local_NLU,Ambiguity + DST Layer 1,29,0.0238,ms,lower_is_better,
+Local_NLU,TextNormalizer + split_sentences,29,0.2712,ms,lower_is_better,
+Local_NLU,BM25Lite Search (CPU),29,0.1624,ms,lower_is_better,
+Local_NLU,Guardrail evaluate,30,0.036,ms,lower_is_better,
+Local_NLU,Ambiguity + DST Layer 1,30,0.0155,ms,lower_is_better,
+Local_NLU,TextNormalizer + split_sentences,30,0.2597,ms,lower_is_better,
+Local_NLU,BM25Lite Search (CPU),30,0.1283,ms,lower_is_better,
+Vision_IPC,PersonTracker Kalman Update,1,0.0216,ms,lower_is_better,
+Vision_IPC,PersonTracker Kalman Update,2,0.0241,ms,lower_is_better,
+Vision_IPC,PersonTracker Kalman Update,3,0.0146,ms,lower_is_better,
+Vision_IPC,PersonTracker Kalman Update,4,0.011,ms,lower_is_better,
+Vision_IPC,PersonTracker Kalman Update,5,0.0172,ms,lower_is_better,
+Vision_IPC,PersonTracker Kalman Update,6,0.0085,ms,lower_is_better,
+Vision_IPC,PersonTracker Kalman Update,7,0.0078,ms,lower_is_better,
+Vision_IPC,PersonTracker Kalman Update,8,0.0072,ms,lower_is_better,
+Vision_IPC,PersonTracker Kalman Update,9,0.0065,ms,lower_is_better,
+Vision_IPC,PersonTracker Kalman Update,10,0.0059,ms,lower_is_better,
+Vision_IPC,PersonTracker Kalman Update,11,0.0056,ms,lower_is_better,
+Vision_IPC,PersonTracker Kalman Update,12,0.0057,ms,lower_is_better,
+Vision_IPC,PersonTracker Kalman Update,13,0.0057,ms,lower_is_better,
+Vision_IPC,PersonTracker Kalman Update,14,0.0059,ms,lower_is_better,
+Vision_IPC,PersonTracker Kalman Update,15,0.0059,ms,lower_is_better,
+Vision_IPC,PersonTracker Kalman Update,16,0.0055,ms,lower_is_better,
+Vision_IPC,PersonTracker Kalman Update,17,0.0056,ms,lower_is_better,
+Vision_IPC,PersonTracker Kalman Update,18,0.0061,ms,lower_is_better,
+Vision_IPC,PersonTracker Kalman Update,19,0.0054,ms,lower_is_better,
+Vision_IPC,PersonTracker Kalman Update,20,0.0051,ms,lower_is_better,
+Vision_IPC,PersonTracker Kalman Update,21,0.0054,ms,lower_is_better,
+Vision_IPC,PersonTracker Kalman Update,22,0.0053,ms,lower_is_better,
+Vision_IPC,PersonTracker Kalman Update,23,0.0059,ms,lower_is_better,
+Vision_IPC,PersonTracker Kalman Update,24,0.0059,ms,lower_is_better,
+Vision_IPC,PersonTracker Kalman Update,25,0.0054,ms,lower_is_better,
+Vision_IPC,PersonTracker Kalman Update,26,0.0055,ms,lower_is_better,
+Vision_IPC,PersonTracker Kalman Update,27,0.0058,ms,lower_is_better,
+Vision_IPC,PersonTracker Kalman Update,28,0.0058,ms,lower_is_better,
+Vision_IPC,PersonTracker Kalman Update,29,0.0061,ms,lower_is_better,
+Vision_IPC,PersonTracker Kalman Update,30,0.0053,ms,lower_is_better,
+Vision_IPC,PersonTracker ID Stability,1,100.0,%,higher_is_better,
+STT,STT All Fixtures Transcribe,1,817.7129,ms,lower_is_better,"file=sample_test_speech.mp3, rep=1, dur=5.21s"
+STT,STT Real-Time Factor (RTF),1,0.157,ratio,lower_is_better,file=sample_test_speech.mp3
+STT,STT Admin Query (5.2s MP3),1,817.7129,ms,lower_is_better,file=sample_test_speech.mp3
+STT,STT All Fixtures Transcribe,2,819.0757,ms,lower_is_better,"file=sample_test_speech.mp3, rep=2, dur=5.21s"
+STT,STT Real-Time Factor (RTF),2,0.1573,ratio,lower_is_better,file=sample_test_speech.mp3
+STT,STT Admin Query (5.2s MP3),2,819.0757,ms,lower_is_better,file=sample_test_speech.mp3
+STT,STT All Fixtures Transcribe,3,613.814,ms,lower_is_better,"file=cmd_ban_huong_dan.mp3, rep=1, dur=1.32s"
+STT,STT Real-Time Factor (RTF),3,0.4638,ratio,lower_is_better,file=cmd_ban_huong_dan.mp3
+STT,STT Short Command (bench_audio),3,613.814,ms,lower_is_better,file=cmd_ban_huong_dan.mp3
+STT,STT All Fixtures Transcribe,4,618.1856,ms,lower_is_better,"file=cmd_ban_huong_dan.mp3, rep=2, dur=1.32s"
+STT,STT Real-Time Factor (RTF),4,0.4671,ratio,lower_is_better,file=cmd_ban_huong_dan.mp3
+STT,STT Short Command (bench_audio),4,618.1856,ms,lower_is_better,file=cmd_ban_huong_dan.mp3
+STT,STT All Fixtures Transcribe,5,642.3408,ms,lower_is_better,"file=cmd_ban_huong_dan.wav, rep=1, dur=1.23s"
+STT,STT Real-Time Factor (RTF),5,0.5218,ratio,lower_is_better,file=cmd_ban_huong_dan.wav
+STT,STT Short Command (bench_audio),5,642.3408,ms,lower_is_better,file=cmd_ban_huong_dan.wav
+STT,STT All Fixtures Transcribe,6,634.7571,ms,lower_is_better,"file=cmd_ban_huong_dan.wav, rep=2, dur=1.23s"
+STT,STT Real-Time Factor (RTF),6,0.5156,ratio,lower_is_better,file=cmd_ban_huong_dan.wav
+STT,STT Short Command (bench_audio),6,634.7571,ms,lower_is_better,file=cmd_ban_huong_dan.wav
+STT,STT All Fixtures Transcribe,7,558.9839,ms,lower_is_better,"file=cmd_phong_cong_chung.mp3, rep=1, dur=2.04s"
+STT,STT Real-Time Factor (RTF),7,0.274,ratio,lower_is_better,file=cmd_phong_cong_chung.mp3
+STT,STT Short Command (bench_audio),7,558.9839,ms,lower_is_better,file=cmd_phong_cong_chung.mp3
+STT,STT All Fixtures Transcribe,8,552.2028,ms,lower_is_better,"file=cmd_phong_cong_chung.mp3, rep=2, dur=2.04s"
+STT,STT Real-Time Factor (RTF),8,0.2707,ratio,lower_is_better,file=cmd_phong_cong_chung.mp3
+STT,STT Short Command (bench_audio),8,552.2028,ms,lower_is_better,file=cmd_phong_cong_chung.mp3
+STT,STT All Fixtures Transcribe,9,580.2253,ms,lower_is_better,"file=cmd_phong_mot_cua.mp3, rep=1, dur=2.04s"
+STT,STT Real-Time Factor (RTF),9,0.2844,ratio,lower_is_better,file=cmd_phong_mot_cua.mp3
+STT,STT Short Command (bench_audio),9,580.2253,ms,lower_is_better,file=cmd_phong_mot_cua.mp3
+STT,STT All Fixtures Transcribe,10,552.3761,ms,lower_is_better,"file=cmd_phong_mot_cua.mp3, rep=2, dur=2.04s"
+STT,STT Real-Time Factor (RTF),10,0.2708,ratio,lower_is_better,file=cmd_phong_mot_cua.mp3
+STT,STT Short Command (bench_audio),10,552.3761,ms,lower_is_better,file=cmd_phong_mot_cua.mp3
+STT,STT All Fixtures Transcribe,11,715.6372,ms,lower_is_better,"file=cmd_phong_mot_cua.wav, rep=1, dur=0.77s"
+STT,STT Real-Time Factor (RTF),11,0.9343,ratio,lower_is_better,file=cmd_phong_mot_cua.wav
+STT,STT Short Command (bench_audio),11,715.6372,ms,lower_is_better,file=cmd_phong_mot_cua.wav
+STT,STT All Fixtures Transcribe,12,725.302,ms,lower_is_better,"file=cmd_phong_mot_cua.wav, rep=2, dur=0.77s"
+STT,STT Real-Time Factor (RTF),12,0.9469,ratio,lower_is_better,file=cmd_phong_mot_cua.wav
+STT,STT Short Command (bench_audio),12,725.302,ms,lower_is_better,file=cmd_phong_mot_cua.wav
+STT,STT All Fixtures Transcribe,13,547.1193,ms,lower_is_better,"file=cmd_tram_sac_pin.mp3, rep=1, dur=2.06s"
+STT,STT Real-Time Factor (RTF),13,0.2651,ratio,lower_is_better,file=cmd_tram_sac_pin.mp3
+STT,STT Short Command (bench_audio),13,547.1193,ms,lower_is_better,file=cmd_tram_sac_pin.mp3
+STT,STT All Fixtures Transcribe,14,537.7384,ms,lower_is_better,"file=cmd_tram_sac_pin.mp3, rep=2, dur=2.06s"
+STT,STT Real-Time Factor (RTF),14,0.2605,ratio,lower_is_better,file=cmd_tram_sac_pin.mp3
+STT,STT Short Command (bench_audio),14,537.7384,ms,lower_is_better,file=cmd_tram_sac_pin.mp3
+STT_Accuracy,STT Core-6 Non-Empty Rate,1,100.0,%,higher_is_better,
+STT_Accuracy,STT Core-6 Keyword Hit Rate,1,92.86,%,higher_is_better,
+STT_Accuracy,STT Core-6 Micro CER,1,1.14,%,lower_is_better,
+STT_Accuracy,STT Core-6 Mean CER,1,2.22,%,lower_is_better,
+STT_Accuracy,STT All-7 Non-Empty Rate,1,85.71,%,higher_is_better,
+STT_Accuracy,STT All-7 Keyword Hit Rate,1,81.25,%,higher_is_better,
+STT_Accuracy,STT All-7 Micro CER,1,9.9,%,lower_is_better,
+STT_Accuracy,STT All-7 Mean CER,1,16.19,%,lower_is_better,
+TTS,Local Piper Cold-Miss (Sentence 1 TTFA),1,158.0369,ms,lower_is_better,dur=4.04s
+TTS,Local Piper Cold-Miss (Full Answer),1,418.1559,ms,lower_is_better,dur=12.20s
+TTS,Local Piper Cold-Miss (Sentence 1 TTFA),2,163.3818,ms,lower_is_better,dur=4.08s
+TTS,Local Piper Cold-Miss (Full Answer),2,393.4013,ms,lower_is_better,dur=11.37s
+TTS,Local Piper Cold-Miss (Sentence 1 TTFA),3,164.1474,ms,lower_is_better,dur=4.82s
+TTS,Local Piper Cold-Miss (Full Answer),3,349.8686,ms,lower_is_better,dur=11.88s
+TTS,Local Piper Cold-Miss (Sentence 1 TTFA),4,180.1672,ms,lower_is_better,dur=5.71s
+TTS,Local Piper Cold-Miss (Full Answer),4,475.0354,ms,lower_is_better,dur=13.57s
+TTS,Local Piper Cold-Miss (Sentence 1 TTFA),5,165.1782,ms,lower_is_better,dur=4.72s
+TTS,Local Piper Cold-Miss (Full Answer),5,411.2823,ms,lower_is_better,dur=12.38s
+TTS,Local Piper Warm-Cache (Sentence 1 TTFA),1,8.5373,ms,lower_is_better,dur=4.04s
+TTS,Local Piper Warm-Cache (Sentence 1 TTFA),2,8.1871,ms,lower_is_better,dur=4.08s
+TTS,Local Piper Warm-Cache (Sentence 1 TTFA),3,9.369,ms,lower_is_better,dur=4.82s
+TTS,Local Piper Warm-Cache (Sentence 1 TTFA),4,9.0697,ms,lower_is_better,dur=5.71s
+TTS,Local Piper Warm-Cache (Sentence 1 TTFA),5,8.776,ms,lower_is_better,dur=4.72s
+TTS_Accuracy,TTS Piper Valid WAV Rate,1,100.0,%,higher_is_better,
+RAG,Dense Retrieval Cold-Miss (Embed + Chroma),1,400.0034,ms,lower_is_better,
+RAG,Hybrid BM25 Fusion Overhead,1,0.1276,ms,lower_is_better,
+RAG,Dense Retrieval Cold-Miss (Embed + Chroma),2,397.6244,ms,lower_is_better,
+RAG,Hybrid BM25 Fusion Overhead,2,0.2805,ms,lower_is_better,
+RAG,Dense Retrieval Cold-Miss (Embed + Chroma),3,425.8685,ms,lower_is_better,
+RAG,Hybrid BM25 Fusion Overhead,3,0.1945,ms,lower_is_better,
+RAG,Dense Retrieval Cold-Miss (Embed + Chroma),4,381.8366,ms,lower_is_better,
+RAG,Hybrid BM25 Fusion Overhead,4,0.3008,ms,lower_is_better,
+RAG,Dense Retrieval Cold-Miss (Embed + Chroma),5,414.8036,ms,lower_is_better,
+RAG,Hybrid BM25 Fusion Overhead,5,0.3172,ms,lower_is_better,
+RAG,Dense Retrieval Cold-Miss (Embed + Chroma),6,412.3803,ms,lower_is_better,
+RAG,Hybrid BM25 Fusion Overhead,6,0.2072,ms,lower_is_better,
+RAG,Dense Retrieval Cold-Miss (Embed + Chroma),7,422.048,ms,lower_is_better,
+RAG,Hybrid BM25 Fusion Overhead,7,0.2702,ms,lower_is_better,
+RAG,Dense Retrieval Cold-Miss (Embed + Chroma),8,405.0027,ms,lower_is_better,
+RAG,Hybrid BM25 Fusion Overhead,8,0.2858,ms,lower_is_better,
+RAG,RAG Cold-Miss Retrieval (inside query_stream),1,398.2839,ms,lower_is_better,
+RAG,RAG Stream Cold-Miss TTFT,1,1247.9507,ms,lower_is_better,
+RAG,LLM Only Cold-Miss TTFT,1,849.6668,ms,lower_is_better,
+RAG,RAG Stream Cold-Miss First Sentence Ready,1,1346.1308,ms,lower_is_better,
+RAG,RAG Stream Cold-Miss Total,1,1513.0444,ms,lower_is_better,
+RAG_Quality,RAG Answer Length (chars),1,263.0,chars,lower_is_better,
+RAG_Quality,RAG Answer Sentence Count,1,3.0,sentences,lower_is_better,
+RAG,RAG Cold-Miss Retrieval (inside query_stream),2,411.6045,ms,lower_is_better,
+RAG,RAG Stream Cold-Miss TTFT,2,858.8734,ms,lower_is_better,
+RAG,LLM Only Cold-Miss TTFT,2,447.2689,ms,lower_is_better,
+RAG,RAG Stream Cold-Miss First Sentence Ready,2,1031.4107,ms,lower_is_better,
+RAG,RAG Stream Cold-Miss Total,2,1067.1052,ms,lower_is_better,
+RAG_Quality,RAG Answer Length (chars),2,164.0,chars,lower_is_better,
+RAG_Quality,RAG Answer Sentence Count,2,2.0,sentences,lower_is_better,
+RAG,RAG Cold-Miss Retrieval (inside query_stream),3,385.7784,ms,lower_is_better,
+RAG,RAG Stream Cold-Miss TTFT,3,774.8176,ms,lower_is_better,
+RAG,LLM Only Cold-Miss TTFT,3,389.0392,ms,lower_is_better,
+RAG,RAG Stream Cold-Miss First Sentence Ready,3,894.9686,ms,lower_is_better,
+RAG,RAG Stream Cold-Miss Total,3,989.7564,ms,lower_is_better,
+RAG_Quality,RAG Answer Length (chars),3,165.0,chars,lower_is_better,
+RAG_Quality,RAG Answer Sentence Count,3,2.0,sentences,lower_is_better,
+RAG,RAG Cold-Miss Retrieval (inside query_stream),4,426.3766,ms,lower_is_better,
+RAG,RAG Stream Cold-Miss TTFT,4,1017.5692,ms,lower_is_better,
+RAG,LLM Only Cold-Miss TTFT,4,591.1926,ms,lower_is_better,
+RAG,RAG Stream Cold-Miss First Sentence Ready,4,1117.6408,ms,lower_is_better,
+RAG,RAG Stream Cold-Miss Total,4,1321.9995,ms,lower_is_better,
+RAG_Quality,RAG Answer Length (chars),4,355.0,chars,lower_is_better,
+RAG_Quality,RAG Answer Sentence Count,4,3.0,sentences,lower_is_better,
+RAG,RAG Cold-Miss Retrieval (inside query_stream),5,425.9574,ms,lower_is_better,
+RAG,RAG Stream Cold-Miss TTFT,5,1128.9872,ms,lower_is_better,
+RAG,LLM Only Cold-Miss TTFT,5,703.0298,ms,lower_is_better,
+RAG,RAG Stream Cold-Miss First Sentence Ready,5,1246.6503,ms,lower_is_better,
+RAG,RAG Stream Cold-Miss Total,5,1340.7895,ms,lower_is_better,
+RAG_Quality,RAG Answer Length (chars),5,181.0,chars,lower_is_better,
+RAG_Quality,RAG Answer Sentence Count,5,2.0,sentences,lower_is_better,
+RAG,RAG Cold-Miss Retrieval (inside query_stream),6,405.623,ms,lower_is_better,
+RAG,RAG Stream Cold-Miss TTFT,6,848.4019,ms,lower_is_better,
+RAG,LLM Only Cold-Miss TTFT,6,442.7789,ms,lower_is_better,
+RAG,RAG Stream Cold-Miss First Sentence Ready,6,937.8969,ms,lower_is_better,
+RAG,RAG Stream Cold-Miss Total,6,1130.1288,ms,lower_is_better,
+RAG_Quality,RAG Answer Length (chars),6,269.0,chars,lower_is_better,
+RAG_Quality,RAG Answer Sentence Count,6,2.0,sentences,lower_is_better,
+RAG,RAG Cold-Miss Retrieval (inside query_stream),7,396.8737,ms,lower_is_better,
+RAG,RAG Stream Cold-Miss TTFT,7,803.6079,ms,lower_is_better,
+RAG,LLM Only Cold-Miss TTFT,7,406.7342,ms,lower_is_better,
+RAG,RAG Stream Cold-Miss First Sentence Ready,7,953.9618,ms,lower_is_better,
+RAG,RAG Stream Cold-Miss Total,7,1116.9107,ms,lower_is_better,
+RAG_Quality,RAG Answer Length (chars),7,339.0,chars,lower_is_better,
+RAG_Quality,RAG Answer Sentence Count,7,3.0,sentences,lower_is_better,
+RAG,RAG Cold-Miss Retrieval (inside query_stream),8,425.491,ms,lower_is_better,
+RAG,RAG Stream Cold-Miss TTFT,8,1058.4182,ms,lower_is_better,
+RAG,LLM Only Cold-Miss TTFT,8,632.9272,ms,lower_is_better,
+RAG,RAG Stream Cold-Miss First Sentence Ready,8,1142.7469,ms,lower_is_better,
+RAG,RAG Stream Cold-Miss Total,8,1246.4121,ms,lower_is_better,
+RAG_Quality,RAG Answer Length (chars),8,253.0,chars,lower_is_better,
+RAG_Quality,RAG Answer Sentence Count,8,2.0,sentences,lower_is_better,
+RAG,RAG Stream Warm-Cache First Sentence Ready,1,0.2535,ms,lower_is_better,
+RAG,RAG Stream Warm-Cache Total,1,0.3024,ms,lower_is_better,
+RAG,RAG Stream Warm-Cache First Sentence Ready,2,0.2203,ms,lower_is_better,
+RAG,RAG Stream Warm-Cache Total,2,0.2613,ms,lower_is_better,
+RAG,RAG Stream Warm-Cache First Sentence Ready,3,0.2068,ms,lower_is_better,
+RAG,RAG Stream Warm-Cache Total,3,0.2493,ms,lower_is_better,
+RAG,RAG Stream Warm-Cache First Sentence Ready,4,0.3031,ms,lower_is_better,
+RAG,RAG Stream Warm-Cache Total,4,0.3528,ms,lower_is_better,
+RAG,RAG Stream Warm-Cache First Sentence Ready,5,0.244,ms,lower_is_better,
+RAG,RAG Stream Warm-Cache Total,5,0.2804,ms,lower_is_better,
+RAG,RAG Stream Warm-Cache First Sentence Ready,6,0.2292,ms,lower_is_better,
+RAG,RAG Stream Warm-Cache Total,6,0.2793,ms,lower_is_better,
+RAG,RAG Stream Warm-Cache First Sentence Ready,7,0.3241,ms,lower_is_better,
+RAG,RAG Stream Warm-Cache Total,7,0.3685,ms,lower_is_better,
+RAG,RAG Stream Warm-Cache First Sentence Ready,8,606.9487,ms,lower_is_better,
+RAG,RAG Stream Warm-Cache Total,8,608.2679,ms,lower_is_better,
+RAG_Accuracy,RAG Source File Hit Rate,1,100.0,%,higher_is_better,
+RAG_Accuracy,RAG Legal Citation Hit Rate,1,100.0,%,higher_is_better,
+RAG_Accuracy,RAG Legal Grounding Hit Rate,1,100.0,%,higher_is_better,
+E2E_Cold,E2E Cold-Miss STT,1,2046.5988,ms,lower_is_better,e2e_sample_speech
+E2E_Cold,E2E Cold-Miss Text-to-First-Audio (NLU+RAG+TTS_S1),1,1810.2449,ms,lower_is_better,e2e_sample_speech
+E2E_Cold,E2E Cold-Miss Voice-to-First-Audio (TTFA),1,3856.8437,ms,lower_is_better,e2e_sample_speech
+E2E_Cold,E2E Cold-Miss Total Turn,1,4988.8259,ms,lower_is_better,e2e_sample_speech
+E2E_Cold,E2E Cold-Miss STT,2,884.5996,ms,lower_is_better,e2e_can_cuoc
+E2E_Cold,E2E Cold-Miss Text-to-First-Audio (NLU+RAG+TTS_S1),2,1571.9577,ms,lower_is_better,e2e_can_cuoc
+E2E_Cold,E2E Cold-Miss Voice-to-First-Audio (TTFA),2,2456.5573,ms,lower_is_better,e2e_can_cuoc
+E2E_Cold,E2E Cold-Miss Total Turn,2,3057.0612,ms,lower_is_better,e2e_can_cuoc
+E2E_Cold,E2E Cold-Miss STT,3,915.2715,ms,lower_is_better,e2e_tam_tru
+E2E_Cold,E2E Cold-Miss Text-to-First-Audio (NLU+RAG+TTS_S1),3,1424.2396,ms,lower_is_better,e2e_tam_tru
+E2E_Cold,E2E Cold-Miss Voice-to-First-Audio (TTFA),3,2339.5111,ms,lower_is_better,e2e_tam_tru
+E2E_Cold,E2E Cold-Miss Total Turn,3,2800.6376,ms,lower_is_better,e2e_tam_tru
+E2E_Cold,E2E Cold-Miss STT,4,965.157,ms,lower_is_better,e2e_ket_hon
+E2E_Cold,E2E Cold-Miss Text-to-First-Audio (NLU+RAG+TTS_S1),4,2070.5383,ms,lower_is_better,e2e_ket_hon
+E2E_Cold,E2E Cold-Miss Voice-to-First-Audio (TTFA),4,3035.6953,ms,lower_is_better,e2e_ket_hon
+E2E_Cold,E2E Cold-Miss Total Turn,4,3791.4097,ms,lower_is_better,e2e_ket_hon
+E2E_Cold,E2E Cold-Miss STT,5,951.6374,ms,lower_is_better,e2e_ho_chieu
+E2E_Cold,E2E Cold-Miss Text-to-First-Audio (NLU+RAG+TTS_S1),5,1717.0026,ms,lower_is_better,e2e_ho_chieu
+E2E_Cold,E2E Cold-Miss Voice-to-First-Audio (TTFA),5,2668.64,ms,lower_is_better,e2e_ho_chieu
+E2E_Cold,E2E Cold-Miss Total Turn,5,2821.4234,ms,lower_is_better,e2e_ho_chieu
+E2E_Cold,E2E Cold-Miss STT,6,841.4043,ms,lower_is_better,e2e_khai_sinh
+E2E_Cold,E2E Cold-Miss Text-to-First-Audio (NLU+RAG+TTS_S1),6,1578.8239,ms,lower_is_better,e2e_khai_sinh
+E2E_Cold,E2E Cold-Miss Voice-to-First-Audio (TTFA),6,2420.2282,ms,lower_is_better,e2e_khai_sinh
+E2E_Cold,E2E Cold-Miss Total Turn,6,3062.8217,ms,lower_is_better,e2e_khai_sinh
+E2E_Warm,E2E Warm-Cache STT,1,1191.3742,ms,lower_is_better,e2e_sample_speech
+E2E_Warm,E2E Warm-Cache Text-to-First-Audio (NLU+RAG+TTS_S1),1,236.4802,ms,lower_is_better,e2e_sample_speech
+E2E_Warm,E2E Warm-Cache Voice-to-First-Audio (TTFA),1,1427.8544,ms,lower_is_better,e2e_sample_speech
+E2E_Warm,E2E Warm-Cache Total Turn,1,2474.1777,ms,lower_is_better,e2e_sample_speech
+E2E_Warm,E2E Warm-Cache STT,2,577.06,ms,lower_is_better,e2e_can_cuoc
+E2E_Warm,E2E Warm-Cache Text-to-First-Audio (NLU+RAG+TTS_S1),2,395.2173,ms,lower_is_better,e2e_can_cuoc
+E2E_Warm,E2E Warm-Cache Voice-to-First-Audio (TTFA),2,972.2773,ms,lower_is_better,e2e_can_cuoc
+E2E_Warm,E2E Warm-Cache Total Turn,2,1580.0778,ms,lower_is_better,e2e_can_cuoc
+E2E_Warm,E2E Warm-Cache STT,3,657.4621,ms,lower_is_better,e2e_tam_tru
+E2E_Warm,E2E Warm-Cache Text-to-First-Audio (NLU+RAG+TTS_S1),3,315.5717,ms,lower_is_better,e2e_tam_tru
+E2E_Warm,E2E Warm-Cache Voice-to-First-Audio (TTFA),3,973.0338,ms,lower_is_better,e2e_tam_tru
+E2E_Warm,E2E Warm-Cache Total Turn,3,1496.8862,ms,lower_is_better,e2e_tam_tru
+E2E_Warm,E2E Warm-Cache STT,4,785.7093,ms,lower_is_better,e2e_ket_hon
+E2E_Warm,E2E Warm-Cache Text-to-First-Audio (NLU+RAG+TTS_S1),4,524.8494,ms,lower_is_better,e2e_ket_hon
+E2E_Warm,E2E Warm-Cache Voice-to-First-Audio (TTFA),4,1310.5587,ms,lower_is_better,e2e_ket_hon
+E2E_Warm,E2E Warm-Cache Total Turn,4,2028.9228,ms,lower_is_better,e2e_ket_hon
+E2E_Warm,E2E Warm-Cache STT,5,764.137,ms,lower_is_better,e2e_ho_chieu
+E2E_Warm,E2E Warm-Cache Text-to-First-Audio (NLU+RAG+TTS_S1),5,563.2427,ms,lower_is_better,e2e_ho_chieu
+E2E_Warm,E2E Warm-Cache Voice-to-First-Audio (TTFA),5,1327.3797,ms,lower_is_better,e2e_ho_chieu
+E2E_Warm,E2E Warm-Cache Total Turn,5,1485.014,ms,lower_is_better,e2e_ho_chieu
+E2E_Warm,E2E Warm-Cache STT,6,752.7222,ms,lower_is_better,e2e_khai_sinh
+E2E_Warm,E2E Warm-Cache Text-to-First-Audio (NLU+RAG+TTS_S1),6,45.232,ms,lower_is_better,e2e_khai_sinh
+E2E_Warm,E2E Warm-Cache Voice-to-First-Audio (TTFA),6,797.9542,ms,lower_is_better,e2e_khai_sinh
+E2E_Warm,E2E Warm-Cache Total Turn,6,825.6682,ms,lower_is_better,e2e_khai_sinh
+E2E_Accuracy,E2E Cold-Miss Success Rate,1,100.0,%,higher_is_better,
+E2E_Accuracy,E2E Warm-Cache Success Rate,1,100.0,%,higher_is_better,
