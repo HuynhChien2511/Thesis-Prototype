@@ -249,6 +249,111 @@ class TestAudioRecorderAndSTT(unittest.TestCase):
             self.assertEqual(active["max_overlap"], 1)
             self.assertEqual(res["text"], "Xin chào")
 
+    def test_14_stt_pads_short_hot_edge_audio_and_preserves_duration(self):
+        """14. Clip ngắn (0.77s) chạm mép phải được đệm >= 1.35s với lề lặng 0.3s nhưng giữ nguyên duration_sec gốc."""
+        with patch.object(SpeechToText, "_load_model"):
+            stt = SpeechToText(model_name="small", beam_size=1)
+            stt.model = MagicMock()
+            seg = MagicMock(text="qua phòng một cửa", no_speech_prob=0.25, avg_logprob=-0.2)
+            stt.model.transcribe.return_value = ([seg], MagicMock(language="vi", language_probability=0.99, duration=1.37))
+
+            short_hot = np.ones(12261, dtype=np.float32) * 0.25
+            res = stt.transcribe(short_hot)
+
+            self.assertEqual(res["text"], "Qua phòng một cửa")
+            self.assertEqual(res["duration_sec"], 0.77)
+            passed_arr = stt.model.transcribe.call_args[0][0]
+            self.assertGreaterEqual(len(passed_arr), int(16000 * 1.35))
+            self.assertEqual(float(np.max(np.abs(passed_arr[:4800]))), 0.0)
+            self.assertEqual(float(np.max(np.abs(passed_arr[-4800:]))), 0.0)
+
+            # Clip dài (>= 2.0s) có sẵn lề lặng không bị đệm thừa
+            long_clean = np.zeros(int(16000 * 2.5), dtype=np.float32)
+            long_clean[8000:24000] = 0.2
+            stt.transcribe(long_clean)
+            passed_long = stt.model.transcribe.call_args[0][0]
+            self.assertEqual(len(passed_long), len(long_clean))
+
+    def test_15_stt_fast_decode_kwargs_and_short_clip_threshold(self):
+        """15. Kiểm tra temperature=0.0, best_of=1, without_timestamps theo model và ngưỡng lọc clip ngắn."""
+        with patch.object(SpeechToText, "_load_model"):
+            stt_small = SpeechToText(model_name="small", beam_size=2)
+            stt_small.model = MagicMock()
+            # Clip ngắn có no_speech_prob=0.72 vẫn được giữ nếu có nội dung hợp lệ
+            seg_short = MagicMock(text="qua phòng một cửa", no_speech_prob=0.72, avg_logprob=-0.7)
+            stt_small.model.transcribe.return_value = ([seg_short], MagicMock(language="vi", language_probability=0.99, duration=1.35))
+            res_small = stt_small.transcribe(np.ones(12000, dtype=np.float32) * 0.2)
+            self.assertEqual(res_small["text"], "Qua phòng một cửa")
+            _, kw_small = stt_small.model.transcribe.call_args
+            self.assertEqual(kw_small.get("temperature"), 0.0)
+            self.assertEqual(kw_small.get("best_of"), 1)
+            self.assertFalse(kw_small.get("condition_on_previous_text"))
+            self.assertTrue(kw_small.get("without_timestamps"))
+            self.assertIn("bàn hướng dẫn", kw_small.get("initial_prompt", ""))
+
+            # Trên medium vẫn giữ without_timestamps=False để tránh cắt cụt câu ngắn
+            stt_med = SpeechToText(model_name="medium", beam_size=2)
+            stt_med.model = MagicMock()
+            stt_med.model.transcribe.return_value = ([], MagicMock(language="vi", language_probability=0.99, duration=1.0))
+            stt_med.transcribe(np.ones(16000, dtype=np.float32) * 0.2)
+            _, kw_med = stt_med.model.transcribe.call_args
+            self.assertFalse(kw_med.get("without_timestamps"))
+
+    def test_16_stt_fast_wav_decoder(self):
+        """16. Kiểm tra giải mã WAV PCM thuần sang 16kHz float32 không lỗi."""
+        import tempfile
+        import wave
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            wav_path = Path(tmpdir) / "tone_22k.wav"
+            t = np.linspace(0.0, 0.5, 11025, endpoint=False, dtype=np.float32)
+            pcm = (np.sin(2.0 * np.pi * 440.0 * t) * 16000.0).astype(np.int16)
+            with wave.open(str(wav_path), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(22050)
+                wf.writeframes(pcm.tobytes())
+
+            arr = SpeechToText._decode_audio_input(wav_path)
+            self.assertIsInstance(arr, np.ndarray)
+            self.assertEqual(arr.dtype, np.float32)
+            self.assertAlmostEqual(len(arr), 8000, delta=5)
+
+    def test_17_recorder_trims_excess_tail_silence_preserving_word_tail(self):
+        """17. Kiểm tra record_until_event() cắt khoảng lặng dư ở đuôi nhưng giữ đủ 0.25s đuôi từ + 0.3s đệm."""
+        import threading
+
+        stop_ev = threading.Event()
+        # 3 chunk hiệu chuẩn (0.0) + 4 chunk giọng nói (0.2) + 24 chunk im lặng (~1.2s) -> dừng
+        chunks = (
+            [np.zeros((800, 1), dtype=np.float32)] * 3
+            + [np.ones((800, 1), dtype=np.float32) * 0.2] * 4
+            + [np.zeros((800, 1), dtype=np.float32)] * 24
+        )
+        idx = {"i": 0}
+
+        class _FakeTailStream:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, n):
+                i = idx["i"]
+                idx["i"] += 1
+                if i >= len(chunks) - 1:
+                    stop_ev.set()
+                return chunks[min(i, len(chunks) - 1)][:n], False
+
+        with patch("src.audio.recorder.sd.InputStream", return_value=_FakeTailStream()), \
+             patch("src.audio.recorder.AudioRecorder.save_wav"):
+            audio = self.recorder.record_until_event(stop_ev, silence_duration=5.0, max_duration=5.0)
+
+        # Tổng mẫu trước pad phải bị cắt bớt đáng kể so với 31*800 = 24800 (chỉ còn ~12 chunk + 9600 pad)
+        self.assertGreater(len(audio), 9600 + 3200)
+        self.assertLess(len(audio), 9600 + 16000)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -15,6 +15,8 @@ if str(PROTOTYPE_DIR) not in sys.path:
 import os
 import site
 import threading
+import wave
+from math import gcd
 
 # Tự động nạp các thư viện NVIDIA CUDA DLL trên Windows nếu có
 for sp in site.getsitepackages():
@@ -50,7 +52,16 @@ if sys.stdout.encoding != 'utf-8':
 
 
 class SpeechToText:
-    DEFAULT_ADMIN_PROMPT = "Thủ tục hành chính tại UBND về căn cước, hộ chiếu, tạm trú, kết hôn, VNeID."
+    DEFAULT_ADMIN_PROMPT = (
+        "Thủ tục hành chính tại UBND: làm thẻ căn cước, cấp hộ chiếu, đăng ký tạm trú, "
+        "đăng ký kết hôn, đăng ký khai sinh, VNeID; dẫn tới bàn hướng dẫn, phòng một cửa, "
+        "phòng công chứng, trạm sạc pin."
+    )
+    _MIN_AUDIO_SEC = 1.35
+    _EDGE_CHECK_SEC = 2.0
+    _EDGE_PAD_SEC = 0.30
+    _EDGE_PROBE_SEC = 0.05
+    _EDGE_ACTIVE_AMP = 0.015
 
     def __init__(
         self,
@@ -69,6 +80,98 @@ class SpeechToText:
         self._transcribe_lock = threading.Lock()
         self.model = self._load_model()
 
+    def _use_without_timestamps(self) -> bool:
+        """Tắt sinh token timestamp trên các model nhẹ (small/base/tiny) để giảm độ trễ giải mã."""
+        name_low = str(self.model_name or "").lower()
+        return self.beam_size <= 2 and "medium" not in name_low and "large" not in name_low
+
+    def _resolve_model_source(self) -> str:
+        """Ưu tiên đường dẫn snapshot cục bộ trong cache HF để tránh kiểm tra mạng khi khởi động."""
+        if os.path.isdir(self.model_name):
+            return self.model_name
+        try:
+            from faster_whisper.utils import download_model
+            local_dir = download_model(self.model_name, local_files_only=True)
+            if local_dir and os.path.isdir(local_dir):
+                return local_dir
+        except Exception:
+            pass
+        return self.model_name
+
+    @staticmethod
+    def _decode_audio_input(audio_input: Union[str, Path]) -> Union[str, Path, np.ndarray]:
+        """Giải mã tệp âm thanh sang mảng float32 16kHz (ưu tiên đọc WAV PCM thuần để tiết kiệm ~15ms)."""
+        audio_path = Path(audio_input)
+        if not audio_path.is_file():
+            return audio_input
+
+        if audio_path.suffix.lower() == ".wav":
+            try:
+                with wave.open(str(audio_path), "rb") as wf:
+                    channels = wf.getnchannels()
+                    sampwidth = wf.getsampwidth()
+                    framerate = wf.getframerate()
+                    n_frames = wf.getnframes()
+                    if sampwidth == 2 and n_frames > 0 and framerate > 0:
+                        raw = wf.readframes(n_frames)
+                        arr = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+                        if channels > 1:
+                            arr = arr.reshape(-1, channels).mean(axis=1, dtype=np.float32)
+                        if framerate != AUDIO_SAMPLE_RATE and len(arr) > 0:
+                            try:
+                                from scipy.signal import resample_poly
+                                g = gcd(AUDIO_SAMPLE_RATE, framerate)
+                                arr = resample_poly(
+                                    arr, AUDIO_SAMPLE_RATE // g, framerate // g
+                                ).astype(np.float32, copy=False)
+                            except Exception:
+                                n_out = max(1, int(round(len(arr) * AUDIO_SAMPLE_RATE / framerate)))
+                                arr = np.interp(
+                                    np.linspace(0.0, len(arr) - 1, n_out, dtype=np.float32),
+                                    np.arange(len(arr), dtype=np.float32),
+                                    arr,
+                                ).astype(np.float32)
+                        return np.ascontiguousarray(arr, dtype=np.float32)
+            except Exception:
+                pass
+
+        from faster_whisper.audio import decode_audio
+        decoded = decode_audio(str(audio_path), sampling_rate=AUDIO_SAMPLE_RATE)
+        return np.ascontiguousarray(decoded, dtype=np.float32)
+
+    @classmethod
+    def _prepare_audio_array(cls, audio: np.ndarray) -> np.ndarray:
+        """Chuẩn hóa mảng 16kHz float32 và tự động chèn đệm lặng nếu clip quá ngắn hoặc bị cắt sát mép."""
+        arr = np.asarray(audio, dtype=np.float32)
+        if arr.ndim > 1:
+            arr = arr[:, 0] if arr.shape[1] == 1 else np.mean(arr, axis=1, dtype=np.float32)
+        if not np.all(np.isfinite(arr)):
+            arr = np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0)
+
+        n = len(arr)
+        min_samples = int(AUDIO_SAMPLE_RATE * cls._MIN_AUDIO_SEC)
+        edge_check_samples = int(AUDIO_SAMPLE_RATE * cls._EDGE_CHECK_SEC)
+        if n < edge_check_samples:
+            edge_n = min(n, max(1, int(AUDIO_SAMPLE_RATE * cls._EDGE_PROBE_SEC)))
+            edge_pad = int(AUDIO_SAMPLE_RATE * cls._EDGE_PAD_SEC)
+            lead_hot = float(np.max(np.abs(arr[:edge_n]))) > cls._EDGE_ACTIVE_AMP
+            trail_hot = float(np.max(np.abs(arr[-edge_n:]))) > cls._EDGE_ACTIVE_AMP
+            lead_pad = edge_pad if lead_hot else 0
+            trail_pad = edge_pad if trail_hot else 0
+            if n + lead_pad + trail_pad < min_samples:
+                extra = min_samples - (n + lead_pad + trail_pad)
+                half = extra // 2
+                lead_pad += half
+                trail_pad += extra - half
+            if lead_pad > 0 or trail_pad > 0:
+                return np.concatenate([
+                    np.zeros(lead_pad, dtype=np.float32),
+                    arr,
+                    np.zeros(trail_pad, dtype=np.float32),
+                ])
+
+        return np.ascontiguousarray(arr, dtype=np.float32)
+
     def warm_up(self, async_load: bool = False) -> bool:
         """Làm nóng kernel CTranslate2/CUDA trước khi khách hỏi lượt đầu."""
         if self.model is None:
@@ -85,7 +188,11 @@ class SpeechToText:
                         dummy,
                         language="vi",
                         task="transcribe",
-                        beam_size=1,
+                        initial_prompt=self.DEFAULT_ADMIN_PROMPT,
+                        beam_size=self.beam_size,
+                        best_of=1,
+                        temperature=0.0,
+                        without_timestamps=self._use_without_timestamps(),
                         vad_filter=False,
                         condition_on_previous_text=False,
                     )
@@ -103,9 +210,10 @@ class SpeechToText:
     def _load_model(self) -> Optional[WhisperModel]:
         """Tải mô hình Faster-Whisper với cơ chế Fallback an toàn."""
         print(f"[*] Đang nạp mô hình Whisper '{self.model_name}' trên thiết bị '{self.device}' ({self.compute_type})...")
+        model_source = self._resolve_model_source()
         try:
             model = WhisperModel(
-                self.model_name,
+                model_source,
                 device=self.device,
                 compute_type=self.compute_type
             )
@@ -119,7 +227,7 @@ class SpeechToText:
             self.compute_type = "int8"
             try:
                 model = WhisperModel(
-                    self.model_name,
+                    model_source,
                     device="cpu",
                     compute_type="int8"
                 )
@@ -135,11 +243,11 @@ class SpeechToText:
         Nhận diện giọng nói từ file âm thanh hoặc mảng numpy (16kHz float32):
         - language='vi' (cố định tiếng Việt)
         - task='transcribe'
-        - beam_size=5
+        - Tắt temperature fallback loop (temperature=0.0, best_of=1) và đệm an toàn clip ngắn
         """
         start_time = time.time()
-        
-        # Tính độ dài âm thanh nếu đầu vào là numpy array
+
+        # Tính độ dài âm thanh gốc trước khi chèn đệm
         duration_sec = 0.0
         if isinstance(audio_input, np.ndarray):
             duration_sec = round(len(audio_input) / AUDIO_SAMPLE_RATE, 2)
@@ -162,24 +270,48 @@ class SpeechToText:
                 "duration_sec": duration_sec
             }
 
-        # Prompt từ khóa hành chính ngắn gọn (tránh prefix dễ bị Whisper lặp lại vào đầu câu)
-        admin_prompt = self.DEFAULT_ADMIN_PROMPT
+        prepared_input: Union[str, Path, np.ndarray] = audio_input
+        if isinstance(audio_input, (str, Path)):
+            try:
+                prepared_input = self._decode_audio_input(audio_input)
+            except Exception:
+                prepared_input = audio_input
 
-        # Gọi Faster-Whisper giải mã âm thanh (tắt condition_on_previous_text & bật ngưỡng chống hallucination)
+        if isinstance(prepared_input, np.ndarray):
+            if duration_sec == 0.0:
+                duration_sec = round(len(prepared_input) / AUDIO_SAMPLE_RATE, 2)
+            if len(prepared_input) == 0:
+                return {
+                    "text": "",
+                    "language": "vi",
+                    "probability": 0.0,
+                    "latency_sec": 0.0,
+                    "duration_sec": 0.0
+                }
+            prepared_input = self._prepare_audio_array(prepared_input)
+
+        # Prompt từ khóa hành chính + điều hướng ngắn gọn
+        admin_prompt = self.DEFAULT_ADMIN_PROMPT
+        without_timestamps = self._use_without_timestamps()
+
         transcribe_kwargs: Dict[str, Any] = {
             "language": "vi",
             "task": "transcribe",
             "initial_prompt": admin_prompt,
             "beam_size": self.beam_size,
+            "best_of": 1,
+            "temperature": 0.0,
+            "without_timestamps": without_timestamps,
             "condition_on_previous_text": False,
-            "hallucination_silence_threshold": 0.8,
+            "no_speech_threshold": 0.85,
+            "log_prob_threshold": None,
             "vad_filter": self.vad_filter,
         }
         if self.vad_filter:
             transcribe_kwargs["vad_parameters"] = dict(
                 threshold=0.5,
-                min_silence_duration_ms=600,
-                speech_pad_ms=300,
+                min_silence_duration_ms=500,
+                speech_pad_ms=250,
             )
         lock = getattr(self, "_transcribe_lock", None) or threading.Lock()
         hallucination_markers = (
@@ -194,9 +326,12 @@ class SpeechToText:
             "ghiền mì gõ",
         )
         prompt_lower = admin_prompt.lower().strip(" .,!?")
+        is_short_clip = 0.0 < duration_sec <= 2.5
+        max_no_speech = 0.82 if is_short_clip else 0.70
+        min_avg_logprob = -1.35 if is_short_clip else -1.15
         text_segments = []
         with lock:
-            segments, info = self.model.transcribe(audio_input, **transcribe_kwargs)
+            segments, info = self.model.transcribe(prepared_input, **transcribe_kwargs)
             for seg in segments:
                 seg_text = (getattr(seg, "text", "") or "").strip()
                 if not seg_text:
@@ -205,10 +340,13 @@ class SpeechToText:
                 raw_logprob = getattr(seg, "avg_logprob", None)
                 no_speech_prob = float(raw_no_speech) if isinstance(raw_no_speech, (int, float)) else 0.0
                 avg_logprob = float(raw_logprob) if isinstance(raw_logprob, (int, float)) else 0.0
-                if no_speech_prob > 0.65 or avg_logprob < -1.1:
+                if no_speech_prob > max_no_speech or avg_logprob < min_avg_logprob:
                     continue
                 lower_seg = seg_text.lower().strip(" .,!?")
-                if lower_seg and lower_seg == prompt_lower:
+                if lower_seg and (
+                    lower_seg == prompt_lower
+                    or (len(lower_seg.split()) >= 6 and lower_seg in prompt_lower)
+                ):
                     continue
                 if any(m in lower_seg for m in hallucination_markers):
                     continue
