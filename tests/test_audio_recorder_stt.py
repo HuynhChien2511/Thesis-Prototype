@@ -275,9 +275,9 @@ class TestAudioRecorderAndSTT(unittest.TestCase):
             self.assertEqual(len(passed_long), len(long_clean))
 
     def test_15_stt_fast_decode_kwargs_and_short_clip_threshold(self):
-        """15. Kiểm tra temperature=0.0, best_of=1, without_timestamps theo model và ngưỡng lọc clip ngắn."""
+        """15. Kiểm tra temperature=(0.0, 0.2), log_prob_threshold=-0.8, best_of=1, without_timestamps theo model và ngưỡng lọc clip ngắn."""
         with patch.object(SpeechToText, "_load_model"):
-            stt_small = SpeechToText(model_name="small", beam_size=2)
+            stt_small = SpeechToText(model_name="small", beam_size=3)
             stt_small.model = MagicMock()
             # Clip ngắn có no_speech_prob=0.72 vẫn được giữ nếu có nội dung hợp lệ
             seg_short = MagicMock(text="qua phòng một cửa", no_speech_prob=0.72, avg_logprob=-0.7)
@@ -285,14 +285,16 @@ class TestAudioRecorderAndSTT(unittest.TestCase):
             res_small = stt_small.transcribe(np.ones(12000, dtype=np.float32) * 0.2)
             self.assertEqual(res_small["text"], "Qua phòng một cửa")
             _, kw_small = stt_small.model.transcribe.call_args
-            self.assertEqual(kw_small.get("temperature"), 0.0)
+            self.assertEqual(kw_small.get("temperature"), (0.0, 0.2))
+            self.assertEqual(kw_small.get("log_prob_threshold"), -0.8)
             self.assertEqual(kw_small.get("best_of"), 1)
+            self.assertEqual(kw_small.get("beam_size"), 3)
             self.assertFalse(kw_small.get("condition_on_previous_text"))
             self.assertTrue(kw_small.get("without_timestamps"))
             self.assertIn("bàn hướng dẫn", kw_small.get("initial_prompt", ""))
 
             # Trên medium vẫn giữ without_timestamps=False để tránh cắt cụt câu ngắn
-            stt_med = SpeechToText(model_name="medium", beam_size=2)
+            stt_med = SpeechToText(model_name="medium", beam_size=3)
             stt_med.model = MagicMock()
             stt_med.model.transcribe.return_value = ([], MagicMock(language="vi", language_probability=0.99, duration=1.0))
             stt_med.transcribe(np.ones(16000, dtype=np.float32) * 0.2)

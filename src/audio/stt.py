@@ -83,7 +83,7 @@ class SpeechToText:
     def _use_without_timestamps(self) -> bool:
         """Tắt sinh token timestamp trên các model nhẹ (small/base/tiny) để giảm độ trễ giải mã."""
         name_low = str(self.model_name or "").lower()
-        return self.beam_size <= 2 and "medium" not in name_low and "large" not in name_low
+        return self.beam_size <= 3 and "medium" not in name_low and "large" not in name_low
 
     def _resolve_model_source(self) -> str:
         """Ưu tiên đường dẫn snapshot cục bộ trong cache HF để tránh kiểm tra mạng khi khởi động."""
@@ -243,7 +243,7 @@ class SpeechToText:
         Nhận diện giọng nói từ file âm thanh hoặc mảng numpy (16kHz float32):
         - language='vi' (cố định tiếng Việt)
         - task='transcribe'
-        - Tắt temperature fallback loop (temperature=0.0, best_of=1) và đệm an toàn clip ngắn
+        - Giới hạn fallback nhiệt độ (0.0, 0.2) với log_prob_threshold=-0.8 và đệm an toàn clip ngắn
         """
         start_time = time.time()
 
@@ -300,11 +300,11 @@ class SpeechToText:
             "initial_prompt": admin_prompt,
             "beam_size": self.beam_size,
             "best_of": 1,
-            "temperature": 0.0,
+            "temperature": (0.0, 0.2),
             "without_timestamps": without_timestamps,
             "condition_on_previous_text": False,
             "no_speech_threshold": 0.85,
-            "log_prob_threshold": None,
+            "log_prob_threshold": -0.8,
             "vad_filter": self.vad_filter,
         }
         if self.vad_filter:
