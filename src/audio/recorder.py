@@ -253,6 +253,9 @@ class AudioRecorder:
         Thu âm không đụng stdin (an toàn khi chạy song song _terminal_listener trong Dev Mode).
         Dừng ngay khi `stop_event` được bật (bấm Space lần 2) HOẶC sau `silence_duration` giây im lặng khi đã bắt đầu nói.
         """
+        if stop_event.is_set():
+            return np.array([], dtype=np.float32)
+
         chunk_duration = 0.1
         chunk_samples = max(1, int(self.sample_rate * chunk_duration))
         ambient_chunks = 3
@@ -334,6 +337,8 @@ class AudioRecorder:
         - Khi người dân cất tiếng nói rõ, gọi on_barge_in() để ngắt loa < 50ms.
         """
         def _monitor_worker():
+            if stop_event.is_set():
+                return
             chunk_samples = max(1, int(self.sample_rate * 0.08))
             t_start = time.monotonic()
             consecutive_hits = 0

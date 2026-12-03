@@ -9,6 +9,7 @@ import re
 import sys
 import time
 import queue
+import socket
 import asyncio
 import threading
 from pathlib import Path
@@ -37,6 +38,87 @@ _COMMON_ABBR_PATTERNS = [
     "Đ/c", "đ/c", "Số", "số", "v.v", "tr", "k/g", "K/g",
 ]
 _STREAM_BOUNDARY_RE = re.compile(r"(?:[.!?]+\s+|\n+)")
+
+_SOCKETPAIR_AVAILABLE: Optional[bool] = None
+_SOCKETPAIR_PROBE_LOCK = threading.Lock()
+
+
+class _EventSelector:
+    """Bộ chọn sự kiện thuần threading.Event (không dùng socketpair) cho sandbox chặn loopback TCP."""
+
+    def __init__(self) -> None:
+        self._ev = threading.Event()
+
+    def wake(self) -> None:
+        self._ev.set()
+
+    def select(self, timeout: Optional[float] = None):
+        if timeout is None or timeout > 0:
+            self._ev.wait(timeout)
+        self._ev.clear()
+        return []
+
+    def close(self) -> None:
+        self._ev.set()
+
+
+class _SocketlessEventLoop(asyncio.BaseEventLoop):
+    """Event loop asyncio tương thích asyncio.Runner/wait_for/sleep khi socketpair bị chặn."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._selector: Optional[_EventSelector] = _EventSelector()
+
+    def _write_to_self(self) -> None:
+        if self._selector is not None:
+            self._selector.wake()
+
+    def _process_events(self, event_list) -> None:
+        pass
+
+    def close(self) -> None:
+        if self.is_running():
+            raise RuntimeError("Cannot close a running event loop")
+        if self.is_closed():
+            return
+        super().close()
+        if self._selector is not None:
+            self._selector.close()
+            self._selector = None
+
+
+def _can_use_socketpair() -> bool:
+    """Kiểm tra nhanh (<2ms) xem socket loopback cho self-pipe asyncio có khả dụng không."""
+    global _SOCKETPAIR_AVAILABLE
+    if _SOCKETPAIR_AVAILABLE is not None:
+        return _SOCKETPAIR_AVAILABLE
+    with _SOCKETPAIR_PROBE_LOCK:
+        if _SOCKETPAIR_AVAILABLE is not None:
+            return _SOCKETPAIR_AVAILABLE
+        lsock = None
+        csock = None
+        ssock = None
+        try:
+            lsock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            lsock.settimeout(0.25)
+            lsock.bind(("127.0.0.1", 0))
+            lsock.listen(1)
+            addr, port = lsock.getsockname()[:2]
+            csock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            csock.settimeout(0.25)
+            csock.connect((addr, port))
+            ssock, _ = lsock.accept()
+            _SOCKETPAIR_AVAILABLE = True
+        except OSError:
+            _SOCKETPAIR_AVAILABLE = False
+        finally:
+            for s in (ssock, csock, lsock):
+                if s is not None:
+                    try:
+                        s.close()
+                    except Exception:
+                        pass
+        return _SOCKETPAIR_AVAILABLE
 
 # Đảm bảo UTF-8 console trên Windows
 if sys.stdout.encoding != 'utf-8':
@@ -157,16 +239,19 @@ class TextToSpeech:
         engine_mode: Optional[str] = None,
         cb_cooldown_sec: Optional[float] = None,
         cb_failure_threshold: int = 1,
+        init_audio: bool = True,
     ):
         """
         Khởi tạo cấu hình Text-to-Speech:
         - engine_mode: 'hybrid' (ưu tiên Online, rớt mạng chuyển Local), 'edge' (chỉ Online), 'local' (thuần Offline)
         - cb_cooldown_sec: thời gian giữ trạng thái OPEN sau khi Edge-TTS lỗi để tránh chờ timeout lặp lại (~9s/câu)
+        - init_audio: True để bật phát loa (khởi tạo mixer lazy khi play); False cho chế độ headless/no-speaker
         """
         self.voice = voice
         self.rate = rate
         self.pitch = pitch
         self.engine_mode = (engine_mode or TTS_ENGINE).lower()
+        self._init_audio = bool(init_audio)
         self.local_engine = LocalTTSEngine()
         self._synth_lock = threading.Lock()
         self._play_lock = threading.Lock()
@@ -184,7 +269,6 @@ class TextToSpeech:
         self._streaming_stop_event: Optional[threading.Event] = None
         self._interrupted_event = threading.Event()
         self._is_playing_event = threading.Event()
-        self._init_mixer()
         self.fallback_audio_path: Optional[Path] = None
         try:
             self.fallback_audio_path = generate_offline_chime()
@@ -287,13 +371,55 @@ class TextToSpeech:
         except Exception:
             return None
 
-    def _init_mixer(self):
-        """Khởi tạo bộ phát âm thanh pygame mixer với tần số 24kHz (chuẩn edge-tts) nếu chưa bật."""
-        if not pygame.mixer.get_init():
+    def _init_mixer(self) -> bool:
+        """Khởi tạo bộ phát âm thanh pygame mixer (lazy) với tần số 24kHz; fallback sang dummy nếu thiếu phần cứng."""
+        if not self._init_audio:
+            return False
+        with self._mixer_lock:
+            if pygame.mixer.get_init():
+                return True
             try:
                 pygame.mixer.init(frequency=24000)
+                return bool(pygame.mixer.get_init())
             except Exception as e:
                 print(f"[!] Lỗi khởi tạo pygame mixer: {e}")
+                prev_driver = os.environ.get("SDL_AUDIODRIVER")
+                if (prev_driver or "").lower() != "dummy":
+                    try:
+                        os.environ["SDL_AUDIODRIVER"] = "dummy"
+                        pygame.mixer.init(frequency=24000)
+                        return bool(pygame.mixer.get_init())
+                    except Exception as dummy_err:
+                        print(f"[!] Lỗi khởi tạo pygame mixer (dummy fallback): {dummy_err}")
+                        if prev_driver is None:
+                            os.environ.pop("SDL_AUDIODRIVER", None)
+                        else:
+                            os.environ["SDL_AUDIODRIVER"] = prev_driver
+                return False
+
+    @staticmethod
+    def _run_async(coro):
+        """Chạy coroutine an toàn dù đang ở trong event loop hay trong sandbox chặn socketpair."""
+        def _run_fresh(target_coro):
+            is_patched = (
+                getattr(asyncio.run, "__module__", "") != "asyncio.runners"
+                or getattr(asyncio.run, "__qualname__", "") != "run"
+            )
+            if is_patched or _can_use_socketpair():
+                return asyncio.run(target_coro)
+            with asyncio.Runner(loop_factory=_SocketlessEventLoop) as runner:
+                return runner.run(target_coro)
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+
+        if loop and loop.is_running():
+            import concurrent.futures
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                return pool.submit(_run_fresh, coro).result()
+        return _run_fresh(coro)
 
     def _cleanup_old_cache(self, max_files: int = 15):
         """Tự động dọn dẹp các tệp âm thanh tạm (.mp3/.wav) cũ và tệp rỗng 0-byte."""
@@ -464,21 +590,11 @@ class TextToSpeech:
                     cleaned_text, target_path, start_time, fallback_on_error, announce_hybrid=False
                 )
 
-            # 3. Chạy tổng hợp giọng nói an toàn (tránh lỗi lồng Event Loop khi chạy trong web server)
+            # 3. Chạy tổng hợp giọng nói an toàn (tránh lỗi lồng Event Loop và tránh treo socketpair trong sandbox)
             try:
-                try:
-                    loop = asyncio.get_running_loop()
-                except RuntimeError:
-                    loop = None
-
                 coro = self._async_synthesize(cleaned_text, target_path)
                 try:
-                    if loop and loop.is_running():
-                        import concurrent.futures
-                        with concurrent.futures.ThreadPoolExecutor() as pool:
-                            pool.submit(asyncio.run, coro).result()
-                    else:
-                        asyncio.run(coro)
+                    self._run_async(coro)
                 except Exception:
                     try:
                         coro.close()
@@ -547,10 +663,12 @@ class TextToSpeech:
             if self._interrupted_event.is_set() or (stop_event is not None and stop_event.is_set()):
                 return False
 
-            self._init_mixer()
             audio_file = str(audio_path)
             if not Path(audio_file).exists():
                 print(f"[!] Không tìm thấy file âm thanh để phát: {audio_file}")
+                return False
+
+            if not self._init_mixer():
                 return False
 
             try:
@@ -560,6 +678,7 @@ class TextToSpeech:
                     pygame.mixer.music.play()
 
                 if block:
+                    clock = pygame.time.Clock()
                     while True:
                         with self._mixer_lock:
                             busy = pygame.mixer.music.get_busy()
@@ -568,12 +687,18 @@ class TextToSpeech:
                         if self._interrupted_event.is_set() or (stop_event is not None and stop_event.is_set()):
                             with self._mixer_lock:
                                 pygame.mixer.music.stop()
-                                pygame.mixer.music.unload()
+                                try:
+                                    pygame.mixer.music.unload()
+                                except Exception:
+                                    pass
                             return False
-                        pygame.time.Clock().tick(100)
+                        clock.tick(100)
                     # Giải phóng khóa file trên Windows để các lần gọi sau không bị PermissionError
                     with self._mixer_lock:
-                        pygame.mixer.music.unload()
+                        try:
+                            pygame.mixer.music.unload()
+                        except Exception:
+                            pass
                 return True
             except Exception as e:
                 print(f"[!] Lỗi khi phát âm thanh {audio_file}: {e}")
@@ -615,7 +740,7 @@ class TextToSpeech:
         self._interrupted_event.clear()
         res = self.synthesize(text, fallback_on_error=True)
         played_ok = True
-        if res["audio_path"] and res["audio_path"].exists():
+        if self._init_audio and res["audio_path"] and res["audio_path"].exists():
             print(f"[*] Đang phát ra loa ({self.voice})...")
             played_ok = self.play(res["audio_path"], block=block)
         res["interrupted"] = bool(self._interrupted_event.is_set() or not played_ok)

@@ -7,12 +7,15 @@ Kiểm tra:
   4. Cơ chế Circuit Breaker & Fallback an toàn khi mạng lỗi hoặc timeout.
   5. Luồng Sentence-Boundary Streaming TTS (Pipelined Synthesis & First Audio Latency).
 """
+import os
 import sys
 import time
 import unittest
 import warnings
 from pathlib import Path
 from unittest.mock import patch, MagicMock
+
+os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 
 PROTOTYPE_DIR = Path(__file__).resolve().parent.parent
 if str(PROTOTYPE_DIR) not in sys.path:

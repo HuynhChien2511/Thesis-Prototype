@@ -5,6 +5,7 @@ Sprint 6 Unit & Integration Tests:
 3. Proactive Next-Question Suggestion (Dialogue State Tracking -> pipeline + HUD telemetry)
 4. Diem nghen 2: Full-Duplex Voice Barge-in & < 50 ms TTS Playback Interruption
 """
+import os
 import queue
 import sys
 import tempfile
@@ -13,6 +14,8 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 
 import numpy as np
 

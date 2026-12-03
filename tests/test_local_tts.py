@@ -8,11 +8,14 @@ Kiểm tra:
   5. Cơ chế chuyển mạch Hybrid Dual-Engine khi Edge-TTS rớt mạng.
   6. Âm báo dự phòng `generate_offline_chime()`.
 """
+import os
 import unittest
 import sys
 import tempfile
 from pathlib import Path
 from unittest.mock import patch, MagicMock
+
+os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 
 PROTOTYPE_DIR = Path(__file__).resolve().parent.parent
 if str(PROTOTYPE_DIR) not in sys.path:

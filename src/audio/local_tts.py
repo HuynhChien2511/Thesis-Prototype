@@ -291,7 +291,10 @@ class LocalTTSEngine:
                 print("[!] Quá thời gian chờ CLI Piper (8.0s), đang hủy tiến trình con...")
                 if proc is not None:
                     proc.kill()
-                    proc.wait()
+                    try:
+                        proc.wait(timeout=2.0)
+                    except Exception:
+                        pass
             except Exception as e:
                 print(f"[!] Lỗi tổng hợp Piper CLI: {e}")
             if output_path.exists() and output_path.stat().st_size <= 500:
@@ -329,6 +332,7 @@ class LocalTTSEngine:
             cmd = ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script]
             proc = subprocess.run(
                 cmd,
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -339,6 +343,11 @@ class LocalTTSEngine:
                 return True
         except Exception as e:
             print(f"[!] Lỗi tổng hợp Windows SAPI: {e}")
+        if output_path.exists() and output_path.stat().st_size <= 500:
+            try:
+                output_path.unlink()
+            except Exception:
+                pass
         return False
 
     def synthesize(
