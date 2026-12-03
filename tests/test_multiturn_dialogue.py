@@ -161,6 +161,30 @@ class TestMultiTurnDialogue(unittest.TestCase):
         self.assertEqual(sess.slots.procedure_name, "Thẻ Căn cước")
         self.assertEqual(sess.slots.target_citizen, "trẻ em dưới 14 tuổi")
 
+    def test_9_dynamic_procedure_pinning_and_normalization(self):
+        """Kiểm tra pin_procedure_if_empty, nhóm chuẩn hóa động và _counter_for_procedure với thủ tục mở rộng."""
+        from src.rag.dialogue_manager import SessionSlots
+
+        sess = self.mgr.get_session(track_id=9)
+        sess.slots.pin_procedure_if_empty("THỦ TỤC HÀNH CHÍNH: CẤP PHÉP XÂY DỰNG NHÀ Ở RIÊNG LẺ")
+        self.assertEqual(sess.slots.procedure_name, "cấp phép xây dựng nhà ở riêng lẻ")
+
+        # Không ghi đè thủ tục đã ghim trước đó
+        sess.slots.pin_procedure_if_empty("THỦ TỤC KHÁC")
+        self.assertEqual(sess.slots.procedure_name, "cấp phép xây dựng nhà ở riêng lẻ")
+
+        # Nhóm chuẩn hóa động gom biến thể không dấu / có tiền tố
+        self.assertEqual(
+            SessionSlots._canonical_procedure_group("Thủ tục Cấp phép xây dựng nhà ở riêng lẻ"),
+            SessionSlots._canonical_procedure_group("cấp phép xây dựng nhà ở riêng lẻ"),
+        )
+        self.assertEqual(
+            SessionSlots._canonical_procedure_group("Cấp lại, cấp đổi thẻ BHYT"),
+            "bao_hiem_y_te",
+        )
+        self.assertEqual(self.mgr._counter_for_procedure("bao_hiem_y_te"), "Cơ quan Bảo hiểm xã hội")
+        self.assertEqual(self.mgr._counter_for_procedure("ho_kinh_doanh"), "Bộ phận Một cửa - Đăng ký kinh doanh")
+
 
 if __name__ == "__main__":
     unittest.main()

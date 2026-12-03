@@ -114,9 +114,10 @@ ADMIN_PROCEDURE_KEYWORDS = [
     "thủ tục", "hồ sơ", "giấy tờ", "lệ phí", "đăng ký",
     "căn cước", "hộ chiếu", "visa", "thị thực", "tạm trú",
     "thường trú", "kết hôn", "khai sinh", "khai tử", "đất đai",
-    "sổ đỏ", "bảo hiểm", "thuế", "nghị định", "thông tư",
-    "luật", "công an", "bộ phận một cửa", "dịch vụ công",
-    "xử phạt", "mức phạt", "khiếu nại", "tố cáo"
+    "sổ đỏ", "bảo hiểm", "bhyt", "bhxh", "vssid",
+    "hộ kinh doanh", "kinh doanh", "giấy phép", "xây dựng", "tư pháp",
+    "thuế", "nghị định", "thông tư", "luật", "công an",
+    "bộ phận một cửa", "dịch vụ công", "xử phạt", "mức phạt", "khiếu nại", "tố cáo"
 ]
 
 
@@ -258,43 +259,128 @@ _FOLDED_INTERROGATIVES = frozenset(_strip_vi_accents(w) for w in _FUZZY_SHORT_IN
 
 _ALLOWED_ADMIN_NUMBERS = frozenset({"1", "2", "3", "4", "5", "6", "06", "14", "18", "20", "30", "60"})
 
-_LOCAL_PROCEDURE_SIGNATURES: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
-    ("thu_tuc_cap_the_can_cuoc.txt", (
-        "the can cuoc", "can cuoc cong dan", "can cuoc", "cccd", "cmnd",
-    )),
-    ("thu_tuc_dang_ky_tam_tru.txt", (
-        "tam tru", "tam chu", "dkttr",
-    )),
-    ("thu_tuc_dang_ky_thuong_tru.txt", (
-        "thuong tru", "dktt", "ho khau",
-    )),
-    ("thu_tuc_cap_giay_xac_nhan_tinh_trang_hon_nhan.txt", (
-        "tinh trang hon nhan", "xac nhan doc than", "giay doc than", "giay xac nhan hon nhan",
-    )),
-    ("thu_tuc_dang_ky_ket_hon.txt", (
-        "ket hon", "hon thu",
-    )),
-    ("thu_tuc_cap_ho_chieu.txt", (
-        "ho chieu", "passport",
-    )),
-    ("thu_tuc_dang_ky_khai_sinh.txt", (
-        "khai sinh",
-    )),
-    ("thu_tuc_dang_ky_khai_tu.txt", (
-        "khai tu", "chung tu", "giay bao tu",
-    )),
-    ("thu_tuc_cap_doi_giay_phep_lai_xe.txt", (
-        "giay phep lai xe", "bang lai xe", "bang lai", "gplx",
-    )),
-    ("thu_tuc_chung_thuc_ban_sao.txt", (
-        "chung thuc", "sao y", "cong chung", "ban sao",
-    )),
+_KNOWN_SHORTHAND_HINTS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
+    ("can cuoc", ("the can cuoc", "can cuoc cong dan", "can cuoc", "cccd", "cmnd")),
+    ("tam tru", ("tam tru", "tam chu", "dkttr")),
+    ("thuong tru", ("thuong tru", "dktt", "ho khau")),
+    ("tinh trang hon nhan", ("tinh trang hon nhan", "xac nhan doc than", "giay doc than", "giay xac nhan hon nhan")),
+    ("ket hon", ("ket hon", "hon thu")),
+    ("ho chieu", ("ho chieu", "passport")),
+    ("khai sinh", ("khai sinh",)),
+    ("khai tu", ("khai tu", "chung tu", "giay bao tu")),
+    ("giay phep lai xe", ("giay phep lai xe", "bang lai xe", "bang lai", "gplx")),
+    ("chung thuc", ("chung thuc", "sao y", "cong chung", "ban sao")),
+    ("bao hiem y te", ("bao hiem y te", "the bao hiem y te", "the bhyt", "bhyt")),
+    ("ho kinh doanh", ("ho kinh doanh", "dang ky ho kinh doanh", "ho kinh doanh ca the")),
 )
 
-_COMPILED_PROC_SIGNATURES: Tuple[Tuple[str, Tuple[re.Pattern, ...]], ...] = tuple(
-    (sf, tuple(re.compile(rf"\b{re.escape(alias)}\b") for alias in aliases))
-    for sf, aliases in _LOCAL_PROCEDURE_SIGNATURES
+_LEADING_PROC_VERBS = (
+    "quy dinh thu tuc hanh chinh ",
+    "thu tuc ",
+    "dang ky thanh lap ",
+    "dang ky ",
+    "cap lai cap doi ",
+    "cap giay xac nhan ",
+    "cap doi ",
+    "cap lai ",
+    "cap moi ",
+    "cap ",
+    "thanh lap ",
+    "xac nhan ",
 )
+
+_PAREN_CODE_RE = re.compile(r"\(([^()]{2,20})\)")
+
+
+def _extract_doc_title_raw(doc: Any, source_file: str) -> str:
+    meta = getattr(doc, "metadata", None) or {}
+    meta_title = str(meta.get("procedure_title") or "").strip()
+    if meta_title:
+        return meta_title
+    raw = str(getattr(doc, "page_content", "") or "")
+    for line in raw.splitlines():
+        clean = line.strip()
+        if not clean:
+            continue
+        upper = clean.upper()
+        if upper.startswith("QUY ĐỊNH THỦ TỤC HÀNH CHÍNH:"):
+            part = clean.split(":", 1)[1].strip()
+            if part:
+                return part
+        if upper.startswith("[THỦ TỤC:"):
+            part = clean.split(":", 1)[1].rstrip("]").strip()
+            if part:
+                return part
+        break
+    stem = Path(source_file).stem if source_file else ""
+    if stem.startswith("thu_tuc_"):
+        stem = stem[8:]
+    return stem.replace("_", " ").strip()
+
+
+def _derive_procedure_aliases(source_file: str, docs_for_file: List[Any]) -> Tuple[str, Tuple[str, ...]]:
+    """Tự động sinh tiêu đề chuẩn và danh sách alias không dấu cho mọi thủ tục trong KB."""
+    raw_title = ""
+    for d in docs_for_file:
+        cand = _extract_doc_title_raw(d, source_file)
+        if cand:
+            raw_title = cand
+            break
+
+    clean_title = raw_title
+    if clean_title.upper().startswith("QUY ĐỊNH THỦ TỤC HÀNH CHÍNH:"):
+        clean_title = clean_title.split(":", 1)[1].strip()
+
+    aliases: List[str] = []
+
+    def _add_alias(phrase: str) -> None:
+        folded = " ".join(_FOLDED_TOKEN_RE.findall(_strip_vi_accents(phrase)))
+        if not folded:
+            return
+        words = folded.split()
+        # Cho phép từ 1 token nếu là chữ viết tắt (bhyt, cccd, gplx...) hoặc từ ghép trong hint; đa số cần >= 2 từ
+        if len(words) >= 2 and folded not in aliases:
+            aliases.append(folded)
+        elif len(words) == 1 and len(folded) >= 3 and re.search(r"\([A-Za-z0-9]{2,12}\)", raw_title):
+            if folded not in aliases:
+                aliases.append(folded)
+
+    # 1. Trích từ tên file (thu_tuc_...)
+    stem = Path(source_file).stem if source_file else ""
+    if stem.startswith("thu_tuc_"):
+        stem = stem[8:]
+    stem_phrase = stem.replace("_", " ").strip()
+    _add_alias(stem_phrase)
+
+    # 2. Trích từ tiêu đề đầy đủ, viết tắt trong ngoặc (...), mệnh đề và cụm danh từ lõi
+    if clean_title:
+        for abbr in _PAREN_CODE_RE.findall(clean_title):
+            abbr_clean = " ".join(_FOLDED_TOKEN_RE.findall(_strip_vi_accents(abbr)))
+            if abbr_clean and len(abbr_clean) >= 3 and abbr_clean not in aliases:
+                aliases.append(abbr_clean)
+        title_no_parens = _PAREN_CODE_RE.sub("", clean_title).strip()
+        _add_alias(title_no_parens)
+        title_folded = " ".join(_FOLDED_TOKEN_RE.findall(_strip_vi_accents(title_no_parens)))
+        for prefix in _LEADING_PROC_VERBS:
+            if title_folded.startswith(prefix):
+                core = title_folded[len(prefix):].strip()
+                _add_alias(core)
+        for clause in re.split(r"[,;/]", title_no_parens):
+            _add_alias(clause)
+            clause_folded = " ".join(_FOLDED_TOKEN_RE.findall(_strip_vi_accents(clause)))
+            for prefix in _LEADING_PROC_VERBS:
+                if clause_folded.startswith(prefix):
+                    _add_alias(clause_folded[len(prefix):].strip())
+
+    # 3. Ghép thêm từ viết tắt/đồng nghĩa phổ biến nếu khớp tên thủ tục
+    hint_probe = f"{_strip_vi_accents(stem_phrase)} {_strip_vi_accents(clean_title)}"
+    for key, extra_aliases in _KNOWN_SHORTHAND_HINTS:
+        if key in hint_probe:
+            for a in extra_aliases:
+                if a not in aliases:
+                    aliases.append(a)
+
+    return clean_title, tuple(sorted(set(aliases), key=len, reverse=True))
 
 _OOD_GUARD_PHRASES: Tuple[str, ...] = (
     "thoi tiet", "nhiet do", "du bao", "gia vang", "ty gia", "chung khoan",
@@ -341,13 +427,15 @@ _ACCENTED_TOKEN_RE = re.compile(r"[0-9a-zA-ZÀ-ỹ/_.-]+")
 
 
 class _LocalFastIndex:
-    """Chỉ mục nội bộ siêu nhẹ (RAM) theo thủ tục & điều khoản giúp bỏ qua Embedding API cho câu hỏi rõ ràng."""
+    """Chỉ mục nội bộ siêu nhẹ (RAM) tự động phát hiện thủ tục & điều khoản giúp bỏ qua Embedding API."""
 
     def __init__(self, documents: List[Any]):
         self.by_source: Dict[str, List[Tuple[Any, str, Set[str], bool]]] = {}
         self.proc_tokens: Dict[str, Set[str]] = {}
         self.proc_accented_tokens: Dict[str, Set[str]] = {}
         self.proc_text: Dict[str, str] = {}
+        self.proc_titles: Dict[str, str] = {}
+        self.proc_signatures: List[Tuple[str, Tuple[re.Pattern, ...]]] = []
         text_parts: Dict[str, List[str]] = {}
 
         for doc in documents:
@@ -363,8 +451,30 @@ class _LocalFastIndex:
             self.proc_accented_tokens.setdefault(sf, set()).update(acc_toks)
             text_parts.setdefault(sf, []).append(folded)
 
+        header_corpus_parts: List[str] = []
         for sf, parts in text_parts.items():
             self.proc_text[sf] = "\n".join(parts)
+            docs_for_file = [item[0] for item in self.by_source.get(sf, [])]
+            title, aliases = _derive_procedure_aliases(sf, docs_for_file)
+            self.proc_titles[sf] = title
+            header_corpus_parts.append(_strip_vi_accents(sf.replace("_", " ")))
+            header_corpus_parts.append(_strip_vi_accents(title))
+            if aliases:
+                self.proc_signatures.append(
+                    (sf, tuple(re.compile(rf"\b{re.escape(alias)}\b") for alias in aliases))
+                )
+
+        # Tự động gỡ các từ khóa đã được KB hiện tại bao phủ khỏi OOD guard (hỗ trợ mở rộng N thủ tục)
+        header_corpus = "\n".join(header_corpus_parts)
+        remaining_ood = [
+            p for p in _OOD_GUARD_PHRASES
+            if not re.search(rf"\b{re.escape(p)}\b", header_corpus)
+        ]
+        self.active_ood_guard_re: Optional[re.Pattern] = (
+            re.compile(r"\b(?:" + "|".join(re.escape(p) for p in remaining_ood) + r")\b")
+            if remaining_ood
+            else None
+        )
 
     def try_retrieve(
         self,
@@ -377,13 +487,13 @@ class _LocalFastIndex:
         if not q_fold:
             return None
 
-        # 1. Chặn ngay các chủ đề OOD / ngoại phạm vi
-        if _COMPILED_OOD_GUARD_RE.search(q_fold):
+        # 1. Chặn ngay các chủ đề OOD chưa được KB hiện tại bao phủ
+        if self.active_ood_guard_re is not None and self.active_ood_guard_re.search(q_fold):
             return None
 
-        # 2. Khớp đúng 1 thủ tục mục tiêu trong CSDL nội bộ
+        # 2. Khớp đúng 1 thủ tục mục tiêu trong CSDL nội bộ (tự động từ KB)
         matched_procs: List[str] = []
-        for sf, patterns in _COMPILED_PROC_SIGNATURES:
+        for sf, patterns in self.proc_signatures:
             if any(pat.search(q_fold) for pat in patterns):
                 if sf not in matched_procs:
                     matched_procs.append(sf)
@@ -1050,6 +1160,14 @@ class AdministrativeRAG:
             if (session and hasattr(session, "get_context_prompt"))
             else ""
         ) or "Không có."
+        primary_procedure = None
+        if relevant_docs:
+            top_doc = relevant_docs[0]
+            top_sf = str(top_doc.metadata.get("source_file", "") or "")
+            raw_pt = _extract_doc_title_raw(top_doc, top_sf)
+            if raw_pt:
+                primary_procedure = raw_pt
+
         return {
             "status": "ready",
             "start_total": start_total,
@@ -1059,6 +1177,7 @@ class AdministrativeRAG:
             "sources": list(set(sources)),
             "search_query": search_query,
             "norm_question": " ".join(question.lower().strip().split()),
+            "primary_procedure": primary_procedure,
         }
 
     def _build_local_rag_result(
@@ -1070,6 +1189,7 @@ class AdministrativeRAG:
         start_total: float,
         retrieval_latency: float,
         generation_latency: float,
+        primary_procedure: Optional[str] = None,
     ) -> Dict[str, Any]:
         total_latency = time.time() - start_total
         normalized_answer = answer.strip().lower()
@@ -1083,6 +1203,7 @@ class AdministrativeRAG:
             "question": question,
             "answer": answer,
             "sources": sources,
+            "primary_procedure": primary_procedure,
             "found_in_docs": found_in_docs,
             "source_type": "error" if api_error else "local",
             "warning_issued": False,
@@ -1130,6 +1251,7 @@ class AdministrativeRAG:
                     start_total=prep["start_total"],
                     retrieval_latency=prep["retrieval_latency"],
                     generation_latency=0.0,
+                    primary_procedure=cached_ans.get("primary_procedure") or prep.get("primary_procedure"),
                 )
 
         t1 = time.perf_counter()
@@ -1168,6 +1290,7 @@ class AdministrativeRAG:
             start_total=prep["start_total"],
             retrieval_latency=prep["retrieval_latency"],
             generation_latency=generation_latency,
+            primary_procedure=prep.get("primary_procedure"),
         )
         if (
             cache_key is not None
@@ -1175,7 +1298,14 @@ class AdministrativeRAG:
             and result.get("source_type") == "local"
             and bool(str(result.get("answer") or "").strip())
         ):
-            self._response_cache.set(cache_key, {"answer": result["answer"], "sources": list(result["sources"])})
+            self._response_cache.set(
+                cache_key,
+                {
+                    "answer": result["answer"],
+                    "sources": list(result["sources"]),
+                    "primary_procedure": result.get("primary_procedure"),
+                },
+            )
         return result
 
     def query_stream(
@@ -1212,6 +1342,7 @@ class AdministrativeRAG:
                         start_total=prep["start_total"],
                         retrieval_latency=prep["retrieval_latency"],
                         generation_latency=0.0,
+                        primary_procedure=cached_ans.get("primary_procedure") or prep.get("primary_procedure"),
                     )
 
                 return {
@@ -1272,6 +1403,7 @@ class AdministrativeRAG:
                 start_total=prep["start_total"],
                 retrieval_latency=prep["retrieval_latency"],
                 generation_latency=state["generation_latency"],
+                primary_procedure=prep.get("primary_procedure"),
             )
             if (
                 cache_key is not None
@@ -1279,7 +1411,14 @@ class AdministrativeRAG:
                 and result.get("source_type") == "local"
                 and bool(full_answer)
             ):
-                self._response_cache.set(cache_key, {"answer": result["answer"], "sources": list(result["sources"])})
+                self._response_cache.set(
+                    cache_key,
+                    {
+                        "answer": result["answer"],
+                        "sources": list(result["sources"]),
+                        "primary_procedure": result.get("primary_procedure"),
+                    },
+                )
             return result
 
         return {

@@ -1005,6 +1005,7 @@ class VoiceAgentPipeline:
 
                         if source_type != "error":
                             session.slots.update_from_query(effective_question)
+                            session.slots.pin_procedure_if_empty(rag_res.get("primary_procedure"))
                             session.add_turn(question=effective_question, answer=answer, source_type=source_type)
                             if self.proactive_suggestions_enabled:
                                 suggested_questions = self.dialogue_mgr.suggest_next_questions(

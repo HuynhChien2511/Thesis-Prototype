@@ -548,6 +548,18 @@ class TestROS2BridgeRuntime(unittest.TestCase):
             out = self.client.execute_voice_command("Dẫn tôi tới phòng một cửa")
             self.assertIn("xin mời quý khách đi theo em", out["answer"].lower())
 
+    def test_13_procedural_guard_covers_new_administrative_procedures(self):
+        # Câu hỏi hành chính thuộc các thủ tục mới (BHYT, Hộ kinh doanh, Gia hạn giấy phép...) KHÔNG được kích hoạt dẫn đường
+        self.assertIsNone(parse_robot_voice_command("Đăng ký hộ kinh doanh nộp hồ sơ ở đâu"))
+        self.assertIsNone(parse_robot_voice_command("Cấp lại thẻ bảo hiểm y tế mất bao lâu"))
+        self.assertIsNone(parse_robot_voice_command("Gia hạn giấy phép kinh doanh cần mang giấy tờ gì"))
+        self.assertIsNone(parse_robot_voice_command("Tôi muốn tìm hiểu thủ tục cấp lại thẻ bhyt"))
+
+        # Lệnh dẫn đường tường minh vẫn hoạt động bình thường
+        nav = parse_robot_voice_command("Dẫn tôi tới phòng một cửa")
+        self.assertIsNotNone(nav)
+        self.assertEqual(nav["intent"], "navigate_to_pose")
+
 
 if __name__ == "__main__":
     unittest.main()

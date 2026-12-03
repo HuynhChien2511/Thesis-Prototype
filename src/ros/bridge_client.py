@@ -101,7 +101,8 @@ INTERROGATIVE_EXCLUSION_PATTERN = re.compile(
 PROCEDURAL_SUBJECT_START_PATTERN = re.compile(
     r"^(?:(?:cho|giúp)\s+(?:tôi|em|mình)\s+hỏi\s+)?"
     r"(?:thủ\s+tục|hồ\s+sơ|giấy\s+tờ|lệ\s+phí|chi\s+phí|thời\s+hạn|quy\s+định|"
-    r"chứng\s+thực|sao\s+y|đăng\s+ký|làm\s+(?:thẻ|giấy))\b"
+    r"chứng\s+thực|sao\s+y|đăng\s+ký|cấp\s+(?:mới|lại|đổi|phép)|gia\s+hạn|"
+    r"sang\s+tên|tích\s+hợp|xác\s+nhận|làm\s+(?:thẻ|giấy|hộ|sổ))\b"
 )
 
 INFO_QUERY_EXCLUSION_PATTERN = re.compile(
@@ -109,7 +110,9 @@ INFO_QUERY_EXCLUSION_PATTERN = re.compile(
     r"\b(gì|bao\s+nhiêu|bao\s+lâu|mấy\s+giờ|khi\s+nào|thế\s+nào|ra\s+sao|tại\s+sao|vì\s+sao|"
     r"ở\s+đâu|chỗ\s+nào|có\s+cần|cần\s+(?:mang|làm|giấy|chuẩn\s+bị)|thủ\s+tục|hồ\s+sơ|giấy\s+tờ|"
     r"lệ\s+phí|chi\s+phí|thời\s+hạn|quy\s+định|chứng\s+thực|sao\s+y|đăng\s+ký|căn\s+cước|hộ\s+khẩu|"
-    r"tạm\s+trú|làm\s+việc|mở\s+cửa|hỏi\s+về|nói\s+về|tìm\s+hiểu|thông\s+tin\s+về|tư\s+vấn|nộp\s+(?:ở|tại|cho|đến)|"
+    r"tạm\s+trú|bảo\s+hiểm|bhyt|bhxh|hộ\s+kinh\s+doanh|kinh\s+doanh|giấy\s+phép|thuế|"
+    r"gia\s+hạn|cấp\s+(?:mới|lại|đổi|phép)|sang\s+tên|tích\s+hợp|xác\s+nhận|"
+    r"làm\s+việc|mở\s+cửa|hỏi\s+về|nói\s+về|tìm\s+hiểu|thông\s+tin\s+về|tư\s+vấn|nộp\s+(?:ở|tại|cho|đến)|"
     r"gồm\s+những|như\s+thế\s+nào)\b)"
 )
 

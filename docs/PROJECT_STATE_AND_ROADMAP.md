@@ -1,6 +1,6 @@
 # 📘 BÁO CÁO TỔNG QUAN DỰ ÁN & TIẾN ĐỘ THỰC HIỆN LUẬN VĂN (PROJECT STATE & ROADMAP)
 
-> **Cập nhật lần cuối:** 03/12/2026 (Nhánh `optimize` — Sprint 6 [Tag `v1.2-pre-hardware`] + **Phase B Đợt 1**: Làm gọn RAG 2–4 câu, gia cố `BM25Lite`/Web Fallback, đo đạc toàn hệ thống & tối ưu Laptop [Cold-Start song song `-48%`, RAG 3-tier Cache `0.24 ms` Warm P50, STT `beam=2`/`warm_up`, Piper ONNX WAV Cache], và gia cố **Cầu nối ROS 2 Đợt 1** [`ROS_BRIDGE_TOKEN`, Single-Active `ros2`, WS fragmentation/cap, NLU guards]; **`209/209` tests / 24 suites** [`208 pass, 1 expected failure`])  
+> **Cập nhật lần cuối:** 03/12/2026 (Nhánh `perf/swarm-e2e-opt` tách từ `optimize` `v1.3-stable-baseline` — Hoàn tất **Đợt Tối ưu E2E bằng Swarm** [Cold TTFA `-47.4%` $\to$ `1.35s`, Warm TTFA `-66.0%` $\to$ `0.39s`, `11/11 PASS` Accuracy Gate] + **Tái cấu trúc Auto-Discovery N thủ tục & mở rộng KB lên `12` thủ tục / `55` chunks** [`thu_tuc_dang_ky_ho_kinh_doanh.txt`, `thu_tuc_cap_lai_the_bao_hiem_y_te.txt`]; **`225/225` tests / 24 suites** [`224 pass, 1 expected failure`])  
 > **Người thực hiện:** Huỳnh Văn Quang Chiến  
 > **Giảng viên hướng dẫn:** TS. Lê Thanh Lành  
 > **Đề tài chính thức đăng ký:**  
@@ -80,7 +80,7 @@ prototype/
 │   ├── launch/              # robot_slam_mapping.launch.py & robot_nav2_navigation.launch.py
 │   ├── maps/                # Bản đồ office_slam_map.yaml/.pgm vừa quét & ảnh preview
 │   └── scripts/             # auto_slam_explorer.py (quét SLAM tự hành tránh cột)
-├── tests/                   # 24 Bộ kiểm thử tự động unittest (209 Tests)
+├── tests/                   # 24 Bộ kiểm thử tự động unittest (225 Tests)
 │   ├── test_text_normalizer.py # 8 ca test: Chuẩn hóa số tiền VNĐ, ngày tháng, URL, viết tắt
 │   ├── test_tracker_mot.py  # 10 ca test: MOT IoU Tracker (=1/3), TTL chào, ẩn ghost (>2), bù omega_z
 │   ├── test_guardrail.py    # 8 ca test: Lọc rác, chửi thề, tán gẫu, lạc đề, Prompt Injection (<0.02ms)
@@ -105,6 +105,7 @@ prototype/
 │   ├── test_web_search_rag.py # 11 ca test: TavilyWebSearch, BM25/Anaphora/Web Fallback hardening, RAG 3-tier Cache & warm_up
 │   ├── test_pipeline_and_vision_modules.py # 10 ca test: Chọn làm rõ '1', VQA/ROS/cleanup, Detector, HUD, Camera, WS, AutoSLAM
 │   └── test_sprint6_enhancements.py # 28 ca test: UnifiedLLMAdapter, SQLite WAL, Proactive DST, Barge-in <50ms, Audit Fixes & Tối ưu
+├── benchmark_e2e_swarm.py   # [SWARM E2E] Đo E2E Cold/Warm TTFA + Accuracy Gate (11 tiêu chí)
 ├── benchmark_system_baseline.py # [PHASE B] Đo đạc toàn hệ thống trước & sau tối ưu trên laptop
 ├── plot_system_baseline.py  # [PHASE B] Sinh 4 biểu đồ PNG Baseline/Pareto/Before-After tại docs/
 ├── benchmark_week5_ros2.py  # [SPRINT 5] Thực nghiệm tự động >=30 E-Stop, Nav2 E2E & Edge Cases
@@ -154,30 +155,31 @@ prototype/
 
 ### Kết quả Nghiệm thu Kiểm thử Tự động Toàn diện
 
-Toàn bộ **209/209 ca kiểm thử tự động** (`24 suites`) qua công cụ `unittest` đều vượt qua (**`208 pass, 1 expected failure`**; gồm 20 suite không dùng asyncio [`176` tests] + 4 suite asyncio [`test_direction2_integration`, `test_local_tts`, `test_circuit_breaker_conditions`, `test_ros2_bridge_runtime`] [`33` tests]):
+Toàn bộ **225/225 ca kiểm thử tự động** (`24 suites`) qua công cụ `unittest` đều vượt qua (**`224 pass, 1 expected failure`**; gồm `23` bộ test offline chạy trong sandbox [`212 tests` trong `15.456s`] + `test_ros2_bridge_runtime` chạy ngoài sandbox [`13 tests` trong `2.894s`]):
 1. [`tests/test_text_normalizer.py`](file:///d:/Thesis/prototype/tests/test_text_normalizer.py): **8/8 tests PASS** (Chuẩn hóa số tiền VNĐ, link Markdown `[name](url)`, năm/tháng, `"v.v."`, ký tự đặc biệt).
 2. [`tests/test_tracker_mot.py`](file:///d:/Thesis/prototype/tests/test_tracker_mot.py): **10/10 tests PASS** (Thuật toán IoU `1/3`, chống gán trùng ID, TTL chào, ẩn ghost track `missing_frames > 2`, giữ biên bbox khi bù $\omega_z$).
 3. [`tests/test_guardrail.py`](file:///d:/Thesis/prototype/tests/test_guardrail.py): **8/8 tests PASS** (Lọc rác âm thanh, chửi thề không chặn `"đc"`/`"100000"`, Persona chit-chat, ngoài phạm vi, Prompt Injection & `< 0.02ms`).
 4. [`tests/test_pipeline_guardrail.py`](file:///d:/Thesis/prototype/tests/test_pipeline_guardrail.py): **5/5 tests PASS** (Tích hợp Pipeline + Guardrail cô lập khỏi `vector_db`/`.env`: bypass RAG khi gặp chitchat/deflect/noise/profanity, chuyển tiếp hợp lệ sang RAG).
 5. [`tests/test_knowledge_extended.py`](file:///d:/Thesis/prototype/tests/test_knowledge_extended.py): **6/6 tests PASS** (CSDL mở rộng 10 thủ tục, trích xuất slot 10/10, gọi `AdministrativeRAG.query()` anaphora & lọc nhiễu ngưỡng).
 6. [`tests/test_visual_context.py`](file:///d:/Thesis/prototype/tests/test_visual_context.py): **7/7 tests PASS** (Phát hiện VQA, cận biên không giả dương, pause/resume greeting, xử lý lỗi Gemini Vision 503).
-7. [`tests/test_multiturn_dialogue.py`](file:///d:/Thesis/prototype/tests/test_multiturn_dialogue.py): **8/8 tests PASS** (Slot ghim, bảo toàn `target_citizen` & chữ hoa khi cùng nhóm thủ tục, đại từ thay thế, `AWAITING_CLARIFICATION`, Auto-Flush).
-8. [`tests/test_clarification.py`](file:///d:/Thesis/prototype/tests/test_clarification.py): **6/6 tests PASS** (Fast Rule Gate, missing slots, polysemous procedures, Rule of Three, tái cấu trúc truy vấn, Vector entropy check).
+7. [`tests/test_multiturn_dialogue.py`](file:///d:/Thesis/prototype/tests/test_multiturn_dialogue.py): **9/9 tests PASS** (Slot ghim, `pin_procedure_if_empty`, chuẩn hóa động nhóm thủ tục, đại từ thay thế, `AWAITING_CLARIFICATION`, Auto-Flush).
+8. [`tests/test_clarification.py`](file:///d:/Thesis/prototype/tests/test_clarification.py): **7/7 tests PASS** (Fast Rule Gate, Auto-Discovery thực thể mới, polysemous procedures, Rule of Three, tái cấu trúc truy vấn, Vector Entropy động).
 9. [`tests/test_streaming_tts.py`](file:///d:/Thesis/prototype/tests/test_streaming_tts.py): **8/8 tests PASS** (Tách câu regex, `iter_stream_sentences()`, `speak_from_token_stream()`, bảo toàn số tiền & Token-to-Speech FIFO).
 10. [`tests/test_direction2_integration.py`](file:///d:/Thesis/prototype/tests/test_direction2_integration.py): **7/7 tests PASS** (Tích hợp STT -> Clarification Gate [gồm high-score 0.78 không hỏi thừa] -> `AdministrativeRAG.query()` -> Token-to-Speech & Stateful Circuit Breaker).
 11. [`tests/test_circuit_breaker_conditions.py`](file:///d:/Thesis/prototype/tests/test_circuit_breaker_conditions.py): **6/6 tests PASS** (Mock `edge_tts.Communicate`, mạng lag trần 9.3s, streaming Chime offline, đồng hồ `_now_monotonic()` chuyển trạng thái `CLOSED → OPEN → HALF_OPEN → CLOSED`, log `TimeoutError`).
 12. [`tests/test_vietnamese_segmentation_benchmark.py`](file:///d:/Thesis/prototype/tests/test_vietnamese_segmentation_benchmark.py): **2/2 tests PASS** (Benchmark 20 câu hành chính công đạt 20/20 + kiểm tra ca biên chuỗi rỗng/khoảng trắng `"   "`, đa số thập phân, chấm lửng).
-13. [`tests/test_audio_recorder_stt.py`](file:///d:/Thesis/prototype/tests/test_audio_recorder_stt.py): **9/9 tests PASS** (Peak normalization, padding 0.3s, `record_until_event()` dừng tức thì qua `stop_event` không chạm `stdin`, Faster-Whisper STT).
+13. [`tests/test_audio_recorder_stt.py`](file:///d:/Thesis/prototype/tests/test_audio_recorder_stt.py): **17/17 tests PASS** (Peak normalization, padding ngắn `1.35s`, `record_until_event()`, WAV fast decode, Whisper STT `beam=3`/lock/`warm_up`).
 14. [`tests/test_ros2_ipc_bridge.py`](file:///d:/Thesis/prototype/tests/test_ros2_ipc_bridge.py): **8/8 tests PASS** (Cầu nối điều hướng NavigateToPose, phanh khẩn cấp, waypoint lookup).
-15. [`tests/test_rag_advanced.py`](file:///d:/Thesis/prototype/tests/test_rag_advanced.py): **10/10 tests PASS** (Lọc nhiễu ngưỡng, Contextual Header + dòng 2 `(Ban hành kèm theo...)`, ép tường minh `hnsw:space=cosine` trên `ingest` & `retriever`, `query_stream()`, Web Search Fallback).
+15. [`tests/test_rag_advanced.py`](file:///d:/Thesis/prototype/tests/test_rag_advanced.py): **13/13 tests PASS** (Lọc nhiễu ngưỡng, Contextual Header + dòng 2, Cosine, `query_stream()`, Auto-Discovery `_LocalFastIndex` + OOD động, Web Fallback).
 16. [`tests/test_negative_and_stress.py`](file:///d:/Thesis/prototype/tests/test_negative_and_stress.py): **7/7 tests PASS / 1 xfail** (Prompt Injection thuần, Stress 5.280 ký tự kèm `normalize_for_tts` & `split_sentences`, `NaN`/`Inf` audio, Barge-in `<50ms` PASS, Điểm nghẽn 4 qua `VoiceAgentPipeline`).
-17. [`tests/test_local_tts.py`](file:///d:/Thesis/prototype/tests/test_local_tts.py): **7/7 tests PASS** (Mô hình Piper ONNX VITS tiếng Việt, Windows SAPI5, Harmonic Chime, chuyển mạch Hybrid qua `edge_tts.Communicate`, `TemporaryDirectory`, siết nhánh fallback chime).
-18. [`tests/test_ros2_bridge_runtime.py`](file:///d:/Thesis/prototype/tests/test_ros2_bridge_runtime.py): **9/9 tests PASS** (Runtime E2E WebSocket `<50ms`, khẩu lệnh trực tiếp, chống bắt nhầm RAG, bù trừ $\omega_z$, phát `/odom` qua `monitor_clients`, HTTP `400` `NaN`, Voice Feedback).
+17. [`tests/test_local_tts.py`](file:///d:/Thesis/prototype/tests/test_local_tts.py): **8/8 tests PASS** (Mô hình Piper ONNX VITS tiếng Việt, Windows SAPI5, Harmonic Chime, chuyển mạch Hybrid qua `edge_tts.Communicate`, WAV cache).
+18. [`tests/test_ros2_bridge_runtime.py`](file:///d:/Thesis/prototype/tests/test_ros2_bridge_runtime.py): **13/13 tests PASS** (Runtime E2E WebSocket `<50ms`, Token Auth `401`, Single-`ros2`, WS fragmentation/cap, NLU guards thủ tục mở rộng, Nav2 sync).
 19. [`tests/test_benchmark_week5_report.py`](file:///d:/Thesis/prototype/tests/test_benchmark_week5_report.py): **4/4 tests PASS** (Thống kê mô tả, tương quan `request_id`, `map_xy` và xuất báo cáo Tuần 5).
 20. [`tests/test_ros2_bridge_node.py`](file:///d:/Thesis/prototype/tests/test_ros2_bridge_node.py): **7/7 tests PASS** (`ros2_bridge_node.py` stubbed `rclpy`: E-Stop 100 Hz, `twist_mux` + `/estop_lock`, hủy goal đang bay, cô lập `goal_id`, non-blocking `server_is_ready()`).
-21. [`tests/test_web_search_rag.py`](file:///d:/Thesis/prototype/tests/test_web_search_rag.py): **4/4 tests PASS** (`TavilyWebSearch` `api_key=""`/placeholder, ưu tiên `.gov.vn` & broad fallback, HTTP 401/429/timeout, phân nhánh `query_web_search()` thời tiết vs hành chính).
+21. [`tests/test_web_search_rag.py`](file:///d:/Thesis/prototype/tests/test_web_search_rag.py): **11/11 tests PASS** (`TavilyWebSearch`, `BM25Lite`/Anaphora/Web Fallback hardening, RAG 3-tier Cache & `warm_up()`).
 22. [`tests/test_pipeline_and_vision_modules.py`](file:///d:/Thesis/prototype/tests/test_pipeline_and_vision_modules.py): **10/10 tests PASS** (`VoiceAgentPipeline` chọn làm rõ `"1"`, VQA/ROS/`process_audio`/`cleanup` idempotent, `ObjectDetector`, `DevHUDVisualizer` `None`-safe, `VideoCaptureThread`, `ws_client`, `auto_slam_explorer` `free_thresh=0.19`/`-inf`).
-23. [`tests/test_sprint6_enhancements.py`](file:///d:/Thesis/prototype/tests/test_sprint6_enhancements.py): **23/23 tests PASS** (`UnifiedLLMAdapter`, SQLite WAL, Proactive DST & HUD, Barge-in `<50ms`, Audit Fixes & Tối ưu Piper Prewarm / Vector HUD Cache / Hybrid BM25+Cosine / Kalman 2D / YOLO Idle Throttle).
+23. [`tests/test_startup_resilience.py`](file:///d:/Thesis/prototype/tests/test_startup_resilience.py): **10/10 tests PASS** (Chống fatal khi khởi động mic/STT/YOLO/Vision/ROS/SQLite/HUD & cleanup `boot_pool`).
+24. [`tests/test_sprint6_enhancements.py`](file:///d:/Thesis/prototype/tests/test_sprint6_enhancements.py): **28/28 tests PASS** (`UnifiedLLMAdapter`, SQLite WAL, Proactive DST & HUD, Barge-in `<50ms`, Audit Fixes & Tối ưu Piper Prewarm / Vector HUD Cache / Hybrid BM25+Cosine / Kalman 2D / YOLO Idle Throttle).
 
 ---
 
@@ -432,8 +434,10 @@ flowchart TD
    - Đã hoàn tất vá kiểm toán toàn hệ thống (`dev_mode`, `ambiguity_detector` ngưỡng `0.70`, `pipeline` busy/status, `ingest` `.bak`/`python-docx`, `detector` lazy `YOLO`), triển khai 5 tối ưu an toàn (**Piper ONNX Pre-warm**, **Vectorized HUD Canvas Cache**, **Hybrid BM25+Cosine RRF**, **Kalman 2D Tracker**, **YOLO Idle Throttle**), hoàn tất Demo offline trước GVHD, và vá hậu kiểm (`visual_context.py` từ khóa VQA, `stt.py` chống hallucination khoảng lặng, `recorder.py` phân vị `99.5%` + `AUDIO_INPUT_DEVICE`), nâng kiểm thử lên **`195/195` tests (`24 suites`: `166` non-asyncio + `29` asyncio)**.
 3. **Định hướng Phần cứng Thực tế (`UBTECH Alpha Mini` — Dự kiến đầu năm sau) & Kế hoạch Phase B:**
    - **Đặc tả Phần cứng Mục tiêu:** **UBTECH Alpha Mini** (Humanoid mini nền Android, giao tiếp Wi-Fi LAN qua **`alphamini` Python SDK** / `mini.mini_sdk` với các API khớp servo cử chỉ, mắt LED biểu cảm, camera, micro/loa, cảm biến hồng ngoại, con quay hồi chuyển, chạm đầu; không có LiDAR 2D/bánh xe vi sai như TurtleBot3).
-   - **Kết quả Phase B đã xong (`03/12/2026` — Nhánh `optimize`):** Làm gọn câu trả lời RAG (`2.25` câu / `~221` ký tự), gia cố `BM25Lite`/Web Fallback/Anaphora, đo đạc toàn hệ thống ([`system_baseline_benchmark_report.md`](file:///d:/Thesis/prototype/docs/system_baseline_benchmark_report.md)), tối ưu laptop (**Cold-Start song song `-48%`** `7.64s -> 3.97s`, **RAG 3-tier Cache `0.24 ms` Warm P50**, **STT `beam=2`/`warm_up` + `_transcribe_lock`**, **Piper ONNX WAV Cache `7.7 ms`**), và hoàn tất **Đợt 1 Cầu nối ROS 2** (`ROS_BRIDGE_TOKEN`, Single-Active `ros2`, WS fragmentation/cap, NLU guards; **`209/209` tests / `24 suites`**).
-   - **Tiếp theo (Phase B Đợt 2 & Chuẩn bị Phần cứng):** Mở Ubuntu WSL 2 + Gazebo/`twist_mux` kiểm thử thực tế `ros2_bridge_node.py` (`/estop_lock` `TRANSIENT_LOCAL`, bỏ quét đồ thị 100 Hz, race goal A/B, `_sender()` `asyncio.Event`), merge `optimize -> main`, và thiết kế lớp `AlphaMiniAdapter`.
+   - **Kết quả Phase B & Swarm E2E (`03/12/2026` — Nhánh `optimize` $\to$ `perf/swarm-e2e-opt`):**
+     - *Phase B Đợt 1 (`optimize` `v1.3-stable-baseline`):* Làm gọn RAG (`2.25` câu), gia cố `BM25Lite`/Web Fallback/Anaphora, đo hệ thống ([`system_baseline_benchmark_report.md`](file:///d:/Thesis/prototype/docs/system_baseline_benchmark_report.md)), tối ưu Cold-Start song song `-48%`, RAG 3-tier Cache `0.24 ms`, và gia cố **Đợt 1 Cầu nối ROS 2** (`ROS_BRIDGE_TOKEN`, Single-Active `ros2`, WS fragmentation/cap, NLU guards).
+     - *Swarm E2E + Auto-Discovery (`perf/swarm-e2e-opt`, [`swarm_e2e_optimization_report.md`](file:///d:/Thesis/prototype/docs/swarm_e2e_optimization_report.md)):* Đạt **`11/11 PASS` Accuracy Gate** — Cold TTFA `2,562.6 -> 1,348.4 ms` (`-47.4%`), Warm TTFA `1,141.8 -> 388.6 ms` (`-66.0%`), Cold-Start `4,224.1 -> 2,481.3 ms` (`-41.3%`), RAG Cold Retrieval `408.6 -> 0.60 ms` (`-99.9%`), STT Core-6 CER `0.0%` & All-7 Non-Empty `100.0%`. Tái cấu trúc Auto-Discovery không giới hạn số thủ tục và nạp thêm 2 văn bản thật (**Hộ kinh doanh**, **Cấp lại thẻ BHYT**) nâng KB lên **`12` thủ tục / `55` chunks**, đạt **`225/225` tests / `24 suites`** (`224 PASS`, `1 expected failure`).
+   - **Tiếp theo (Chờ kiểm thử trực tiếp & Đợt 2 ROS 2 WSL 2):** Kiểm thử giọng nói trực tiếp trên nhánh `perf/swarm-e2e-opt`, kiểm thử Đợt 2 `ros2_bridge_node.py` trên WSL 2 + Gazebo/`twist_mux`, hợp nhất `perf/swarm-e2e-opt -> optimize -> main`, và thiết kế `AlphaMiniAdapter`.
 2. **Kiến trúc TTS Lai Đa tầng với Piper ONNX Cục bộ (Hybrid Dual-Engine TTS) - [ĐÃ HOÀN THÀNH SỚM TRONG SPRINT 4]:**
    - Đã tích hợp mô hình nơ-ron Piper ONNX VITS tiếng Việt (`vi_VN-vais1000-medium.onnx` ~60.3MB) chạy nội bộ trên CPU với thời gian tổng hợp chỉ ~0.10s/câu.
    - Cơ chế tự động chuyển mạch (Hybrid Auto-switch) kèm Khóa tính nhất quán giọng đọc (`Voice Consistency Lock`): Ưu tiên giọng online khi mạng mượt, tự động chuyển sang Piper TTS và khóa cố định phiên khi mạng chập chờn, loại bỏ triệt để hiện tượng đổi giọng giữa chừng.

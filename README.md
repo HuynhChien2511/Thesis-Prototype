@@ -1,7 +1,7 @@
 # 🤖 AI Voice-Interactive Assistant for Vietnamese Public Administrative Services
 ## Nguyên Mẫu Robot AI Tư Vấn Dịch Vụ Hành Chính Công Tương Tác Đa Phương Thức & Giọng Nói 2 Chiều
 
-[![Tests](https://img.shields.io/badge/Unit%20Tests-209%2F209%20(208%20Pass%2C%201%20Expected%20Failure)-success?style=for-the-badge&logo=python)](tests/)
+[![Tests](https://img.shields.io/badge/Unit%20Tests-225%2F225%20(224%20Pass%2C%201%20Expected%20Failure)-success?style=for-the-badge&logo=python)](tests/)
 [![Python](https://img.shields.io/badge/Python-3.11-blue?style=for-the-badge&logo=python)](requirements.txt)
 [![CUDA](https://img.shields.io/badge/CUDA-12.0%20RTX%203050-76B900?style=for-the-badge&logo=nvidia)](src/config.py)
 [![ROS 2](https://img.shields.io/badge/ROS%202-Lyrical%20%2F%20Nav2%20%2F%20SLAM%20%2F%20twist__mux-22314E?style=for-the-badge&logo=ros)](ros2_config/README.md)
@@ -24,7 +24,7 @@
 4. [Yêu Cầu Hệ Thống & Cài Đặt](#-yêu-cầu-hệ-thống--cài-đặt)
 5. [Cấu Hình Biến Môi Trường (.env)](#-cấu-hình-biến-môi-trường-env)
 6. [Hướng Dẫn Vận Hành Hệ Thống](#-hướng-dẫn-vận-hành-hệ-thống)
-7. [Bộ Kiểm Thử Tự Động Toàn Diện (209 Tests - 24 Suites)](#-bộ-kiểm-thử-tự-động-toàn-diện-209-tests---24-suites)
+7. [Bộ Kiểm Thử Tự Động Toàn Diện (225 Tests - 24 Suites)](#-bộ-kiểm-thử-tự-động-toàn-diện-225-tests---24-suites)
 8. [Kết Quả Đánh Giá Thực Nghiệm & Đo Đạc (Week 4 & Week 5 Benchmarks)](#-kết-quả-đánh-giá-thực-nghiệm--đo-đạc-week-4--week-5-benchmarks)
 9. [Lộ Trình Phát Triển (Master Roadmap)](#-lộ-trình-phát-triển-master-roadmap)
 10. [Danh Mục Tài Liệu Kỹ Thuật Đi Kèm](#-danh-mục-tài-liệu-kỹ-thuật-đi-kèm)
@@ -132,7 +132,7 @@ flowchart TB
 
 ```text
 prototype/
-├── data/                                 # 10 Văn bản pháp lý hành chính công nội bộ
+├── data/                                 # 12 Văn bản pháp lý hành chính công nội bộ (55 chunks)
 │   ├── sample_test_speech.mp3            # File âm thanh mẫu kiểm thử STT
 │   ├── thu_tuc_cap_the_can_cuoc.txt      # Luật Căn cước 2023
 │   ├── thu_tuc_dang_ky_tam_tru.txt       # Luật Cư trú 2020
@@ -143,7 +143,9 @@ prototype/
 │   ├── thu_tuc_cap_ho_chieu.txt          # Cấp hộ chiếu phổ thông (VNeID/DVC)
 │   ├── thu_tuc_cap_doi_giay_phep_lai_xe.txt # Đổi GPLX trực tuyến
 │   ├── thu_tuc_cap_giay_xac_nhan_tinh_trang_hon_nhan.txt # Xác nhận độc thân
-│   └── thu_tuc_chung_thuc_ban_sao.txt    # Chứng thực bản sao điện tử
+│   ├── thu_tuc_chung_thuc_ban_sao.txt    # Chứng thực bản sao điện tử
+│   ├── thu_tuc_dang_ky_ho_kinh_doanh.txt # Đăng ký thành lập hộ kinh doanh (NĐ 01/2021)
+│   └── thu_tuc_cap_lai_the_bao_hiem_y_te.txt # Cấp lại, cấp đổi thẻ BHYT (NĐ 146/2018)
 ├── docs/                                 # Hồ sơ tài liệu kỹ thuật & Báo cáo thực nghiệm
 │   ├── benchmark_latency_30runs.csv      # Dữ liệu đo đạc 30 lượt độ trễ thực tế
 │   ├── latency_comparison_30runs.png     # Biểu đồ so sánh Sequential vs Streaming
@@ -404,16 +406,16 @@ source /opt/ros/lyrical/setup.bash && [ -f ~/ros2_ws/install/setup.bash ] && sou
 
 ---
 
-## 📊 Bộ Kiểm Thử Tự Động Toàn Diện (209 Tests - 24 Suites)
+## 📊 Bộ Kiểm Thử Tự Động Toàn Diện (225 Tests - 24 Suites)
 
-Toàn bộ hệ thống được bảo vệ bởi **209 bài kiểm thử tự động** (`208 pass + 1 expected failure`), chuẩn hóa hoàn toàn trên thư viện chuẩn `unittest` của Python, không yêu cầu cài đặt thêm công cụ kiểm thử bên ngoài:
+Toàn bộ hệ thống được bảo vệ bởi **225 bài kiểm thử tự động** (`224 pass + 1 expected failure`), chuẩn hóa hoàn toàn trên thư viện chuẩn `unittest` của Python, không yêu cầu cài đặt thêm công cụ kiểm thử bên ngoài:
 
 ```powershell
-# Chạy toàn bộ 209 bài kiểm thử (24 suites)
+# Chạy toàn bộ 225 bài kiểm thử (24 suites)
 python -m unittest discover -s tests -v
 ```
 
-**Kết quả thực thi kiểm chuẩn mới nhất (24 suites):** **209/209 (`208 PASS`, `1 expected failure`)** *(20 suite không dùng asyncio [176 tests] + 4 suite asyncio `test_local_tts` [8], `test_direction2_integration` [7], `test_circuit_breaker_conditions` [6], `test_ros2_bridge_runtime` [12] [33 tests])*.
+**Kết quả thực thi kiểm chuẩn mới nhất (24 suites):** **225/225 (`224 PASS`, `1 expected failure`)** *(23 suite offline trong sandbox [212 tests trong `15.456s`] + `test_ros2_bridge_runtime` ngoài sandbox [13 tests trong `2.894s`])*.
 
 | STT | Tên Bộ Kiểm Thử (`tests/`) | Số test | Phạm vi & Trách nhiệm kiểm thử | Kết quả |
 | :---: | :--- | :---: | :--- | :---: |
@@ -423,18 +425,18 @@ python -m unittest discover -s tests -v
 | 4 | `test_pipeline_guardrail.py` | 5 | Tích hợp Guardrail vào Pipeline (cô lập `vector_db`/`.env`), bypass RAG tiết kiệm token | ✅ PASS |
 | 5 | `test_knowledge_extended.py` | 6 | Thẩm định 10 thủ tục, gọi thật `AdministrativeRAG.query()` anaphora & lọc nhiễu ngưỡng | ✅ PASS |
 | 6 | `test_visual_context.py` | 7 | Multimodal VQA đọc giấy tờ, cận biên không giả dương & xử lý ngoại lệ Gemini Vision | ✅ PASS |
-| 7 | `test_multiturn_dialogue.py` | 8 | Bộ nhớ 2 tầng, bảo toàn slot cùng nhóm thủ tục, `AWAITING_CLARIFICATION` & Auto-Flush | ✅ PASS |
-| 8 | `test_clarification.py` | 6 | Bộ lọc mơ hồ 2 lớp, Fast Rule Gate, Vector Entropy, nguyên tắc Voice UI Rule of Three | ✅ PASS |
+| 7 | `test_multiturn_dialogue.py` | 9 | Bộ nhớ 2 tầng, bảo toàn & chuẩn hóa động nhóm thủ tục, `pin_procedure_if_empty`, Auto-Flush | ✅ PASS |
+| 8 | `test_clarification.py` | 7 | Bộ lọc mơ hồ 2 lớp, Auto-Discovery thủ tục mới, Rule of Three, Vector Entropy động | ✅ PASS |
 | 9 | `test_streaming_tts.py` | 8 | Tách câu văn bản & token stream (`iter_stream_sentences`), `speak_from_token_stream` FIFO | ✅ PASS |
 | 10 | `test_direction2_integration.py` | 7 | Tích hợp Hướng 2 toàn trình + Token-to-Speech & Stateful Circuit Breaker | ✅ PASS |
 | 11 | `test_circuit_breaker_conditions.py` | 6 | Mock `edge_tts.Communicate`, lag trần 9.3s, streaming Chime offline, đồng hồ `_now_monotonic()` | ✅ PASS |
 | 12 | `test_vietnamese_segmentation_benchmark.py` | 2 | Benchmark 20 câu hành chính công + ca biên (`""`, `"   "`, đa số thập phân, chấm lửng) | ✅ PASS |
-| 13 | `test_audio_recorder_stt.py` | 13 | Auto-Gain x4.7, đệm 0.3s, `record_until_event`, Whisper STT, `beam_size`/`warm_up`/`_transcribe_lock` | ✅ PASS |
+| 13 | `test_audio_recorder_stt.py` | 17 | Auto-Gain x4.7, đệm ngắn `1.35s`, WAV fast path, Whisper `small`/`beam=3`/lock/`warm_up` | ✅ PASS |
 | 14 | `test_ros2_ipc_bridge.py` | 8 | Giao thức IPC Bridge, Nav2 Goal Pose, `/cmd_vel` khẩn cấp, `/odom`, pin `/battery_state` | ✅ PASS |
-| 15 | `test_rag_advanced.py` | 10 | Lọc ngưỡng, Contextual Header + dòng 2, `hnsw:space=cosine`, `query_stream()`, Web Fallback | ✅ PASS |
+| 15 | `test_rag_advanced.py` | 13 | Lọc ngưỡng, Cosine, `query_stream()`, Web Fallback, Auto-Discovery `_LocalFastIndex` + OOD động | ✅ PASS |
 | 16 | `test_negative_and_stress.py` | 7 | Prompt Injection thuần, Stress 5.280 chars + `split_sentences`, `NaN`/`Inf` audio, Barge-in `<50ms` PASS, **1 Expected Failure** | ✅ PASS* |
 | 17 | `test_local_tts.py` | 8 | Local TTS trong `TemporaryDirectory`, siết Piper/SAPI, WAV Cache & Hybrid fallback | ✅ PASS |
-| 18 | `test_ros2_bridge_runtime.py` | 12 | E2E WS `<50ms`, Token Auth `401`, Single-`ros2`, WS fragmentation/cap/WSL, NLU guards & Nav2 sync | ✅ PASS |
+| 18 | `test_ros2_bridge_runtime.py` | 13 | E2E WS `<50ms`, Token Auth `401`, Single-`ros2`, WS fragmentation/cap, NLU guards thủ tục mở rộng | ✅ PASS |
 | 19 | `test_benchmark_week5_report.py` | 4 | Toán học thống kê mô tả, tương quan `request_id`, `map_xy` & báo cáo Tuần 5 | ✅ PASS |
 | 20 | `test_ros2_bridge_node.py` | 7 | Node ROS 2: E-Stop 100Hz, `twist_mux` + `/estop_lock`, hủy goal, cô lập `goal_id`, `server_is_ready()` | ✅ PASS |
 | 21 | `test_web_search_rag.py` | 11 | `TavilyWebSearch`, `BM25Lite`/Anaphora/Web Fallback hardening, RAG 3-tier Cache & `warm_up()` | ✅ PASS |
@@ -513,23 +515,26 @@ Benchmark trên 20 câu văn chứa số tiền (`50.000 VNĐ`), tỷ giá (`25.
 | **Sprint 4 (Tuần 4)** | **5 Yêu cầu GVHD Tuần 4**: 106 Unit Tests, 30-run benchmark, Circuit Breaker, 20 câu tiếng Việt, Streaming Demo, ROS 2 Nav2 IPC Spec. | ✅ **Hoàn thành 100%** | **106/106 tests PASS (2 expectedFailures)**, TTFA mô hình $1.35\text{s}$ |
 | **Sprint 5 (Tuần 5)** | Cầu nối IPC Windows $\leftrightarrow$ ROS 2 WSL 2, SLAM tự hành (`office_slam_map.yaml`), Nav2 Voice Feedback 4 mốc, **`twist_mux`** + `/estop_lock`, **Stateful Circuit Breaker** + **Token-to-Speech**, chuyển `.env` sang `TTS_ENGINE=local`, **Wave 1–4** & hiệu chuẩn ChromaDB Cosine `0.70` (`47` chunks). | ✅ **Hoàn thành 100%** | **`30/30` E-Stop** (`nav2_interrupt 10/10`), **`8/8` Nav2 E2E** (`Voice Feedback 0.36 s`), **`6/6` Edge Cases**, **`156/156` Unit Tests** (`22 suites`), `live-piper` TTFA `0.18 s` |
 | **Sprint 6 (Tuần 6)** | Giải quyết 3 điểm nghẽn (**Full-Duplex Barge-in `<50ms`**, **Unified LLM Adapter SDK**, **SQLite Persistent Sessions**), **Proactive DST (0 ms)**, Vá kiểm toán & Tối ưu (**Piper Pre-warm**, **HUD Vector Cache**, **Hybrid BM25+Cosine**, **Kalman 2D**, **Idle Throttle**). | ✅ **Hoàn thành (Tag `v1.2-pre-hardware`)** | **`195/195` Unit Tests** (`24 suites`: `194 PASS`, `1 expectedFailure`) |
-| **Phase B Đợt 1 (`optimize`)** | Gọn câu RAG (`2.25` câu), gia cố `BM25Lite`/Web Fallback, đo đạc toàn hệ thống & tối ưu Laptop (Cold-Start song song `-48%`, RAG 3-tier Cache `0.24 ms` Warm P50, STT `beam=2`/`warm_up`, Piper WAV Cache), gia cố ROS 2 Bridge (`ROS_BRIDGE_TOKEN`, Single-Active `ros2`, WS fragmentation/cap, NLU guards). | 🔄 **Đang triển khai (Nhánh `optimize`)** | **`209/209` Unit Tests** (`24 suites`: `208 PASS`, `1 expectedFailure`) + [Báo cáo Đo đạc](docs/system_baseline_benchmark_report.md) |
+| **Phase B Đợt 1 (`optimize`)** | Gọn câu RAG (`2.25` câu), gia cố `BM25Lite`/Web Fallback, đo đạc toàn hệ thống & tối ưu Laptop, gia cố ROS 2 Bridge (`ROS_BRIDGE_TOKEN`, Single-Active `ros2`, WS fragmentation/cap, NLU guards). | ✅ **Hoàn thành (Tag `v1.3-stable-baseline`)** | **`206/206` Unit Tests** (`24 suites`) + [Báo cáo Đo đạc](docs/system_baseline_benchmark_report.md) |
+| **Swarm E2E + Mở rộng N Thủ tục (`perf/swarm-e2e-opt`)** | Whisper `small`/`beam=3` + đệm `<2s`, `_LocalFastIndex` Auto-Discovery + `active_ood_guard_re`, tách mệnh đề Piper WAV in-RAM; mở rộng KB `10 -> 12` thủ tục thật (`55` chunks). | 🔄 **Đang thử nghiệm (Nhánh `perf/swarm-e2e-opt`)** | **Cold TTFA `1.35s` (`-47.4%`)**, **Warm TTFA `0.39s` (`-66.0%`)**, **`11/11` Accuracy Gate**, **`225/225` Unit Tests** + [Báo cáo Swarm](docs/swarm_e2e_optimization_report.md) |
 
 ---
 
 ## 📚 Danh Mục Tài Liệu Kỹ Thuật Đi Kèm
 
 Toàn bộ báo cáo và tài liệu kỹ thuật trong kho mã nguồn được lưu trữ tại [docs/](docs/) và [ros2_config/README.md](ros2_config/README.md):
-1. [Báo Cáo Đo Đạc Hiệu Năng Toàn Hệ Thống & Tối Ưu Laptop (Phase B)](docs/system_baseline_benchmark_report.md)
-2. [Đặc Tả Giao Tiếp Tích Hợp Hệ Thống Robot ROS 2 (Đã đồng bộ)](docs/robot_ros2_system_integration_spec.md)
-3. [Danh Sách Backlog Hậu Demo (`POST_DEMO_BUG_BACKLOG`)](docs/POST_DEMO_BUG_BACKLOG.md)
-4. [Báo Cáo Thực Nghiệm ROS 2 + Gazebo + `twist_mux` (Tuần 5)](docs/week5_ros2_evaluation_report.md)
-5. [Báo Cáo Thực Nghiệm 30 Lượt `live-piper` Cục Bộ (Tuần 5)](docs/latency_validation_report_live_piper.md)
-6. [Hướng Dẫn Vận Hành ROS 2, SLAM Toolbox & Nav2 (`ros2_config`)](ros2_config/README.md)
-7. [Báo Cáo Thẩm Định Độ Trễ Mô Hình Phân Tích (Tuần 4)](docs/latency_validation_report.md)
-8. [Báo Cáo Đánh Giá Cơ Chế Circuit Breaker (Tuần 4)](docs/circuit_breaker_evaluation_report.md)
-9. [Báo Cáo Đánh Giá Tách Câu Tiếng Việt Phức Tạp (Tuần 4)](docs/vietnamese_segmentation_benchmark_report.md)
-10. [Hướng Dẫn Minh Họa Luồng Streaming TTS (Tuần 4)](docs/streaming_tts_demonstration_guide.md)
+1. [Báo Cáo Tối Ưu Độ Trễ Toàn Trình Bằng Swarm & Auto-Discovery N Thủ Tục (`perf/swarm-e2e-opt`)](docs/swarm_e2e_optimization_report.md)
+2. [Báo Cáo Kết Quả Benchmark Swarm E2E (`benchmark_e2e_swarm_optimized`)](docs/benchmark_e2e_swarm_optimized.md)
+3. [Báo Cáo Đo Đạc Hiệu Năng Toàn Hệ Thống & Tối Ưu Laptop (Phase B)](docs/system_baseline_benchmark_report.md)
+4. [Đặc Tả Giao Tiếp Tích Hợp Hệ Thống Robot ROS 2 (Đã đồng bộ)](docs/robot_ros2_system_integration_spec.md)
+5. [Danh Sách Backlog Hậu Demo (`POST_DEMO_BUG_BACKLOG`)](docs/POST_DEMO_BUG_BACKLOG.md)
+6. [Báo Cáo Thực Nghiệm ROS 2 + Gazebo + `twist_mux` (Tuần 5)](docs/week5_ros2_evaluation_report.md)
+7. [Báo Cáo Thực Nghiệm 30 Lượt `live-piper` Cục Bộ (Tuần 5)](docs/latency_validation_report_live_piper.md)
+8. [Hướng Dẫn Vận Hành ROS 2, SLAM Toolbox & Nav2 (`ros2_config`)](ros2_config/README.md)
+9. [Báo Cáo Thẩm Định Độ Trễ Mô Hình Phân Tích (Tuần 4)](docs/latency_validation_report.md)
+10. [Báo Cáo Đánh Giá Cơ Chế Circuit Breaker (Tuần 4)](docs/circuit_breaker_evaluation_report.md)
+11. [Báo Cáo Đánh Giá Tách Câu Tiếng Việt Phức Tạp (Tuần 4)](docs/vietnamese_segmentation_benchmark_report.md)
+12. [Hướng Dẫn Minh Họa Luồng Streaming TTS (Tuần 4)](docs/streaming_tts_demonstration_guide.md)
 
 ---
 

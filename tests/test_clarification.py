@@ -107,6 +107,59 @@ class TestAmbiguityClarification(unittest.TestCase):
         )
         self.assertFalse(res_ood.is_ambiguous)
 
+    def test_7_dynamic_vector_entropy_and_entity_discovery(self):
+        """Lớp 1 & Lớp 2 phải tự động nhận diện thủ tục mới từ KB/metadata mà không cần hard-code."""
+        mock_store = MagicMock()
+        mock_store.get.return_value = {
+            "metadatas": [
+                {
+                    "source_file": "thu_tuc_cap_phep_xay_dung.txt",
+                    "procedure_title": "CẤP GIẤY PHÉP XÂY DỰNG NHÀ Ở RIÊNG LẺ",
+                },
+                {
+                    "source_file": "thu_tuc_cap_lai_the_bao_hiem_y_te.txt",
+                    "procedure_title": "CẤP LẠI, CẤP ĐỔI THẺ BẢO HIỂM Y TẾ (BHYT)",
+                },
+            ]
+        }
+        dyn_detector = AmbiguityDetector(vector_store=mock_store)
+
+        # Lớp 1 tự học tên thủ tục mới & từ viết tắt (BHYT)
+        ent_xd = dyn_detector.extract_procedure_entity("Xin giấy phép xây dựng cần hồ sơ gì?")
+        self.assertIsNotNone(ent_xd)
+        self.assertIn("xây dựng", ent_xd.lower())
+
+        ent_bhyt = dyn_detector.extract_procedure_entity("Cấp lại thẻ BHYT mất bao lâu?")
+        self.assertIsNotNone(ent_bhyt)
+        self.assertIn("bảo hiểm y tế", ent_bhyt.lower())
+
+        res_l1 = dyn_detector.fast_rule_check("Xin giấy phép xây dựng mất bao lâu?", self.session)
+        self.assertFalse(res_l1.is_ambiguous)
+        self.assertIsNotNone(self.session.slots.procedure_name)
+
+        # Lớp 2 tự động hiển thị đúng tên 2 thủ tục mới (không rơi về fallback Tạm trú/Căn cước)
+        fresh_session = DialogueSession(track_id=88)
+        doc_a = MagicMock()
+        doc_a.metadata = {
+            "source_file": "thu_tuc_cap_phep_xay_dung.txt",
+            "procedure_title": "CẤP GIẤY PHÉP XÂY DỰNG NHÀ Ở RIÊNG LẺ",
+        }
+        doc_b = MagicMock()
+        doc_b.metadata = {
+            "source_file": "thu_tuc_dang_ky_ho_kinh_doanh.txt",
+            "procedure_title": "ĐĂNG KÝ THÀNH LẬP HỘ KINH DOANH",
+        }
+        res_l2 = dyn_detector.vector_entropy_check(
+            "Thủ tục này nộp hồ sơ mấy ngày?",
+            [(doc_a, 0.50), (doc_b, 0.47)],
+            fresh_session,
+        )
+        self.assertTrue(res_l2.is_ambiguous)
+        opts_joined = " | ".join(res_l2.suggested_options).lower()
+        self.assertIn("xây dựng", opts_joined)
+        self.assertIn("hộ kinh doanh", opts_joined)
+        self.assertNotIn("căn cước", opts_joined)
+
 
 if __name__ == "__main__":
     unittest.main()

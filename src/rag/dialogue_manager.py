@@ -6,12 +6,21 @@ Thiết kế Kiến trúc 2 Tầng:
 Tự động dọn dẹp ngữ cảnh (Session Auto-Flush) khi camera phát hiện người đó rời đi.
 """
 import json
+import re
 import sqlite3
 import time
 import threading
+import unicodedata
 from pathlib import Path
 from typing import Dict, List, Optional, Any, Union
 from dataclasses import dataclass, field, asdict
+
+
+def _strip_accents(text: str) -> str:
+    """Loại bỏ dấu tiếng Việt để chuẩn hóa định danh nhóm thủ tục."""
+    text = text.replace("đ", "d").replace("Đ", "D")
+    nfkd = unicodedata.normalize("NFKD", text)
+    return "".join(ch for ch in nfkd if not unicodedata.combining(ch))
 
 
 class SessionState:
@@ -41,6 +50,10 @@ _PROCEDURE_KEYWORDS: Dict[str, str] = {
     "giấy phép lái xe": "cấp đổi giấy phép lái xe",
     "bằng lái": "cấp đổi giấy phép lái xe",
     "gplx": "cấp đổi giấy phép lái xe",
+    "hộ kinh doanh": "đăng ký hộ kinh doanh",
+    "bảo hiểm y tế": "cấp lại thẻ bảo hiểm y tế",
+    "thẻ bhyt": "cấp lại thẻ bảo hiểm y tế",
+    "bhyt": "cấp lại thẻ bảo hiểm y tế",
     # Hỗ trợ tiếng Việt không dấu (Accentless input)
     "the can cuoc": "thẻ căn cước",
     "can cuoc": "căn cước",
@@ -58,6 +71,9 @@ _PROCEDURE_KEYWORDS: Dict[str, str] = {
     "doc than": "xác nhận tình trạng hôn nhân",
     "giay phep lai xe": "cấp đổi giấy phép lái xe",
     "bang lai": "cấp đổi giấy phép lái xe",
+    "ho kinh doanh": "đăng ký hộ kinh doanh",
+    "bao hiem y te": "cấp lại thẻ bảo hiểm y tế",
+    "the bhyt": "cấp lại thẻ bảo hiểm y tế",
 }
 
 _TARGET_KEYWORDS: Dict[str, str] = {
@@ -131,9 +147,39 @@ class SessionSlots:
             return "doc_than"
         if "đăng ký xe" in s or "dang ky xe" in s:
             return "dang_ky_xe"
+        if "bảo hiểm y tế" in s or "bao hiem y te" in s or "bhyt" in s:
+            return "bao_hiem_y_te"
+        if "hộ kinh doanh" in s or "ho kinh doanh" in s:
+            return "ho_kinh_doanh"
         if "visa" in s:
             return "visa"
-        return s
+
+        # Chuẩn hóa động cho mọi thủ tục mới chưa liệt kê cứng
+        norm = _strip_accents(s)
+        norm = re.sub(r"^(?:quy\s+dinh\s+)?(?:thu\s+tuc\s+hanh\s+chinh\s*:\s*)?", "", norm)
+        norm = re.sub(r"\([^)]*\)", "", norm)
+        norm = re.sub(
+            r"^(?:thu\s+tuc\s+|dang\s+ky\s+|cap\s+lai\s*,?\s*cap\s+doi\s+|cap\s+lai\s+|cap\s+doi\s+|cap\s+moi\s+|cap\s+|thanh\s+lap\s+|lam\s+|thuc\s+hien\s+)+",
+            "",
+            norm,
+        )
+        norm = re.sub(r"^(?:the|giay|so|ho\s+so)\s+", "", norm)
+        norm = re.sub(r"[^a-z0-9]+", "_", norm).strip("_")
+        return norm or s
+
+    def pin_procedure_if_empty(self, retrieved_procedure: Optional[str]) -> None:
+        """Ghim động tên thủ tục từ metadata tài liệu RAG vừa truy hồi khi slot đang trống."""
+        if self.procedure_name or not retrieved_procedure:
+            return
+        cleaned = re.sub(
+            r"^(?:QUY\s+ĐỊNH\s+)?THỦ\s+TỤC\s+HÀNH\s+CHÍNH\s*:\s*",
+            "",
+            retrieved_procedure.strip(),
+            flags=re.IGNORECASE,
+        )
+        cleaned = re.sub(r"^(?:Thủ\s+tục\s+)+", "", cleaned, flags=re.IGNORECASE).strip(" :.-")
+        if cleaned:
+            self.procedure_name = cleaned.lower()
 
     def update_from_query(self, query: str):
         """Tự động trích xuất thực thể thủ tục, đối tượng, hình thức từ câu hỏi."""
@@ -557,6 +603,10 @@ class DialogueSessionManager:
     def _counter_for_procedure(proc_group: str) -> str:
         if proc_group in ("chung_thuc", "dat_dai"):
             return "Phòng Công chứng"
+        if "bao_hiem" in proc_group or "bhyt" in proc_group or "bhxh" in proc_group:
+            return "Cơ quan Bảo hiểm xã hội"
+        if "ho_kinh_doanh" in proc_group or "kinh_doanh" in proc_group:
+            return "Bộ phận Một cửa - Đăng ký kinh doanh"
         return "Phòng Một cửa"
 
     def suggest_next_questions(

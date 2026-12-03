@@ -4,7 +4,7 @@
 > **Tên đề tài tiếng Anh:** *Design and Implementation of an Autonomous Mobile AI Assistant Robot Using ROS 2, SLAM, and Large Language Models*  
 > **Sinh viên thực hiện:** Huỳnh Văn Quang Chiến  
 > **Giảng viên hướng dẫn:** TS. Lê Thanh Lành  
-> **Cập nhật lần cuối:** 03/12/2026 (Nhánh `optimize` — Sprint 6 + **Phase B Đợt 1**: Rút gọn câu trả lời RAG cho loa 2–4 câu, gia cố `BM25Lite` & Web Fallback, song song hóa Cold-Start `-48%`, RAG 3-tier LRU/TTL Cache, STT `WHISPER_BEAM_SIZE=2`/`warm_up`, Piper ONNX pre-warm + WAV cache, gia cố bảo mật/độ bền cầu nối ROS 2 [`ROS_BRIDGE_TOKEN`, Single-Active `ros2`, WS fragmentation/cap, NLU guards] & **209/209 Unit Tests [24 suites]**)  
+> **Cập nhật lần cuối:** 03/12/2026 (Nhánh `perf/swarm-e2e-opt` tách từ `optimize` — Sprint 6 + Phase B + **Tối ưu E2E bằng Swarm & Auto-Discovery N thủ tục**: Faster-Whisper `small`/`beam=3`, `_LocalFastIndex` Auto-Discovery + `active_ood_guard_re`, tách mệnh đề câu 1 Piper WAV in-RAM, **12 thủ tục / 55 chunks** & **`225/225` Unit Tests [24 suites]**)  
 
 ---
 
@@ -309,4 +309,15 @@ Dựa trên hiện trạng kỹ thuật tính tới Ngày 3 Tuần 5 (`18/11/202
 1. **[ĐÃ HOÀN THÀNH] Đàm thoại Song công Barge-in `< 50 ms` (Điểm nghẽn 2):** `TextToSpeech.interrupt()`, `AudioRecorder.start_barge_in_monitor()`, `pipeline.interrupt_speaking_on_barge_in()`, phím `Space` HUD.
 2. **[ĐÃ HOÀN THÀNH] Hợp nhất LLM Adapter SDK (`src/llm_adapter.py` - Điểm nghẽn 5), SQLite WAL Persistent Sessions (Điểm nghẽn 7) & Proactive Next-Question Suggestion (0 ms DST).**
 3. **[ĐÃ HOÀN THÀNH] Kiểm toán, Gia cố & Tối ưu Hệ thống (`179/179` Unit Tests - `23 suites`):** Vá `dev_mode`/`AmbiguityDetector` `0.70`/`pipeline`/`ingest`/lazy `YOLO`, kèm **Piper ONNX Pre-warm**, **Vectorized HUD Canvas Cache**, **Hybrid BM25+Cosine RRF**, **Kalman 2D Tracker** và **YOLO Idle Throttle**.
-4. **Kịch bản Trình diễn Thực tế Toàn trình (End-to-End Grand Demo), Kalman Filter (khi mất `/odom`) & Đóng gói triển khai phần cứng.**
+
+---
+
+### 6.4. Giai đoạn 4 (Nhánh `perf/swarm-e2e-opt`): Tối Ưu E2E Swarm & Auto-Discovery N Thủ Tục (`03/12/2026`)
+1. **[ĐÃ HOÀN THÀNH] Tối ưu độ trễ E2E (`swarm_e2e_optimization_report.md` — `11/11 PASS` Accuracy Gate):**
+   - **Audio/STT (`stt.py`, `recorder.py`):** Whisper `small` CUDA FP16 (`beam_size=3`, `temperature=(0.0, 0.2)`), `_decode_audio_input()` WAV fast path, đệm biên `< 2.0s` tối thiểu `1.35s` (cứu `cmd_phong_mot_cua.wav` `0.77s`), giảm VAD `50ms`; STT All Fixtures `616.0 -> 239.9 ms P50` (`-61.1%`), Core-6 CER `0.0%`.
+   - **RAG/LLM (`retriever.py`, `llm_adapter.py`):** `_LocalFastIndex` + `BM25Lite` RRF hạ Cold Retrieval `408.6 -> 0.60 ms P50` (`-99.9%`), cache cả phản hồi từ chối ngoại miền, rút gọn prompt + `max_output_tokens=240` + `thinking_budget=0`, bù đồng âm ASR tiếng Việt (`tam chu` $\sim$ `tam tru`).
+   - **Pipeline/TTS (`local_tts.py`, `tts.py`, `pipeline.py`):** Cache `shutil.which("piper")`, sinh WAV bytes in-RAM, cache `_wav_cache` 128 mục, tách mệnh đề câu 1 `first_clause_min_chars=40`, đi thẳng `local_engine.synthesize()`, E2E Cold-Miss TTFA **`2,562.6 -> 1,348.4 ms` (`-47.4%`)**, E2E Warm TTFA **`1,141.8 -> 388.6 ms` (`-66.0%`)**, Cold-Start **`4,224.1 -> 2,481.3 ms` (`-41.3%`)**.
+2. **[ĐÃ HOÀN THÀNH] Auto-Discovery không giới hạn số thủ tục & Mở rộng Kho Tri thức (`10 -> 12` thủ tục / `55` chunks):**
+   - Gỡ bỏ danh sách hard-code 10 thủ tục tại `_LocalFastIndex` + `active_ood_guard_re` (`retriever.py`), `AmbiguityDetector` Layer 1/2 (`register_procedures_from_docs()` + `_format_doc_procedure_title()`), `SessionSlots.pin_procedure_if_empty()` + `_canonical_procedure_group()` (`dialogue_manager.py` + `pipeline.py`), và bộ lọc NLU ROS 2 (`bridge_client.py`).
+   - Nạp thêm **2 thủ tục hành chính thật** (`thu_tuc_dang_ky_ho_kinh_doanh.txt`, `thu_tuc_cap_lai_the_bao_hiem_y_te.txt`), rebuild ChromaDB đạt **55 chunks**, kiểm chứng live E2E & **225/225 Unit Tests (`24 suites`: `212` offline + `13` ROS 2 runtime; `224 PASS`, `1 expected failure`)**.
+3. **Tiếp theo:** Kiểm thử giọng nói trực tiếp trên nhánh `perf/swarm-e2e-opt` và kiểm thử Đợt 2 `ros2_bridge_node.py` trên WSL 2 + Gazebo/`twist_mux` trước khi merge vào `optimize`/`main`.

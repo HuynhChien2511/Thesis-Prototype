@@ -308,6 +308,48 @@ class TestRAGAdvanced(unittest.TestCase):
         self.assertIsNone(rag.llm.thinking_budget)
         self.assertEqual(rag.chain.calls, 2)
 
+    def test_13_local_fast_index_auto_discovers_new_procedures_and_unblocks_ood(self):
+        """13. _LocalFastIndex tự học thủ tục mới từ KB và tự gỡ các cụm từ đã được phủ khỏi OOD guard."""
+        from src.rag.retriever import BM25Lite, _LocalFastIndex
+
+        docs = [
+            Document(
+                page_content=(
+                    "[THỦ TỤC: ĐĂNG KÝ THÀNH LẬP HỘ KINH DOANH]\n"
+                    "Điều 4. Thời hạn giải quyết là 03 ngày làm việc kể từ ngày nhận đủ hồ sơ hợp lệ."
+                ),
+                metadata={
+                    "source_file": "thu_tuc_dang_ky_ho_kinh_doanh.txt",
+                    "procedure_title": "ĐĂNG KÝ THÀNH LẬP HỘ KINH DOANH",
+                },
+            ),
+            Document(
+                page_content=(
+                    "[THỦ TỤC: CẤP LẠI, CẤP ĐỔI THẺ BẢO HIỂM Y TẾ (BHYT)]\n"
+                    "Điều 5. Lệ phí cấp lại, cấp đổi thẻ BHYT được miễn lệ phí hoàn toàn (0 đồng)."
+                ),
+                metadata={
+                    "source_file": "thu_tuc_cap_lai_the_bao_hiem_y_te.txt",
+                    "procedure_title": "CẤP LẠI, CẤP ĐỔI THẺ BẢO HIỂM Y TẾ (BHYT)",
+                },
+            ),
+        ]
+        bm25 = BM25Lite(docs)
+        fast_idx = _LocalFastIndex(docs)
+
+        # Trước đây 'hộ kinh doanh' & 'bảo hiểm' nằm trong _OOD_GUARD_PHRASES; khi đã ingest KB -> phải tự gỡ
+        hit_hkd = fast_idx.try_retrieve("Đăng ký hộ kinh doanh giải quyết bao lâu?", bm25=bm25, k=2)
+        self.assertIsNotNone(hit_hkd)
+        self.assertEqual(hit_hkd[0][0][0].metadata["source_file"], "thu_tuc_dang_ky_ho_kinh_doanh.txt")
+
+        hit_bhyt = fast_idx.try_retrieve("Lệ phí cấp lại thẻ bảo hiểm y tế bao nhiêu tiền?", bm25=bm25, k=2)
+        self.assertIsNotNone(hit_bhyt)
+        self.assertEqual(hit_bhyt[0][0][0].metadata["source_file"], "thu_tuc_cap_lai_the_bao_hiem_y_te.txt")
+
+        # Chủ đề chưa hề có trong KB (vd: thời tiết, đăng ký xe) vẫn bị OOD guard chặn bình thường
+        self.assertIsNone(fast_idx.try_retrieve("Thủ tục đăng ký xe máy hết bao nhiêu tiền?", bm25=bm25, k=2))
+        self.assertIsNone(fast_idx.try_retrieve("Thời tiết hôm nay thế nào?", bm25=bm25, k=2))
+
 
 if __name__ == "__main__":
     unittest.main()
