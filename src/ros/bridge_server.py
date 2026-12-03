@@ -11,6 +11,7 @@ Khởi chạy độc lập:
 """
 import argparse
 import asyncio
+import hmac
 import json
 import math
 import os
@@ -181,8 +182,8 @@ class IPCBridgeState:
         if self.on_telemetry:
             try:
                 self.on_telemetry(event, data)
-            except Exception:
-                pass
+            except Exception as exc:
+                print(f"[⚠️ IPC BRIDGE] Lỗi trong on_telemetry callback ({event}): {exc}")
 
 
 async def _broadcast_ws(clients: Set[web.WebSocketResponse], payload: Dict[str, Any]) -> int:
@@ -209,21 +210,46 @@ async def _broadcast_ws(clients: Set[web.WebSocketResponse], payload: Dict[str, 
 
 
 BRIDGE_STATE_KEY = web.AppKey("bridge_state", IPCBridgeState)
+BRIDGE_TOKEN_KEY = web.AppKey("bridge_token", str)
+
+
+def _extract_request_token(request: web.Request) -> str:
+    """Trích xuất token xác thực từ Authorization Bearer, X-Bridge-Token hoặc query ?token=."""
+    auth_header = (request.headers.get("Authorization") or "").strip()
+    if auth_header.lower().startswith("bearer "):
+        return auth_header[7:].strip()
+    header_token = (request.headers.get("X-Bridge-Token") or "").strip()
+    if header_token:
+        return header_token
+    return (request.query.get("token") or "").strip()
+
+
+def _is_authorized(request: web.Request, expected_token: str) -> bool:
+    if not expected_token:
+        return True
+    provided = _extract_request_token(request)
+    if not provided:
+        return False
+    return hmac.compare_digest(provided, expected_token)
 
 
 def create_bridge_app(
     on_telemetry: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+    auth_token: Optional[str] = None,
 ) -> web.Application:
     """Khởi tạo ứng dụng aiohttp cho IPC Bridge Server."""
+    resolved_token = (os.getenv("ROS_BRIDGE_TOKEN", "") if auth_token is None else auth_token).strip()
     app = web.Application()
     state = IPCBridgeState(on_telemetry=on_telemetry)
     app[BRIDGE_STATE_KEY] = state
+    app[BRIDGE_TOKEN_KEY] = resolved_token
 
     async def handle_health(_request: web.Request) -> web.Response:
         return web.json_response(
             {
                 "status": "ok",
                 "service": "ros2_ipc_bridge",
+                "auth_required": bool(resolved_token),
                 "ros_connected": state.ros_connected,
                 "ros_client_count": len(state.ros_clients),
                 "nav2_ready": state.nav2_ready,
@@ -234,13 +260,22 @@ def create_bridge_app(
             }
         )
 
-    async def handle_telemetry(_request: web.Request) -> web.Response:
+    def _unauthorized_response() -> web.Response:
+        return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+
+    async def handle_telemetry(request: web.Request) -> web.Response:
+        if not _is_authorized(request, resolved_token):
+            return _unauthorized_response()
         return web.json_response(state.snapshot())
 
-    async def handle_waypoints(_request: web.Request) -> web.Response:
+    async def handle_waypoints(request: web.Request) -> web.Response:
+        if not _is_authorized(request, resolved_token):
+            return _unauthorized_response()
         return web.json_response({"waypoints": SEMANTIC_WAYPOINTS})
 
-    async def handle_stop(_request: web.Request) -> web.Response:
+    async def handle_stop(request: web.Request) -> web.Response:
+        if not _is_authorized(request, resolved_token):
+            return _unauthorized_response()
         t0 = time.perf_counter()
         cmd = create_emergency_stop_command()
         state.last_command = cmd
@@ -259,6 +294,8 @@ def create_bridge_app(
         )
 
     async def handle_cmd_vel(request: web.Request) -> web.Response:
+        if not _is_authorized(request, resolved_token):
+            return _unauthorized_response()
         try:
             body = await request.json()
         except Exception:
@@ -302,6 +339,8 @@ def create_bridge_app(
         )
 
     async def handle_navigate(request: web.Request) -> web.Response:
+        if not _is_authorized(request, resolved_token):
+            return _unauthorized_response()
         try:
             body = await request.json()
         except Exception:
@@ -366,6 +405,8 @@ def create_bridge_app(
         )
 
     async def handle_init_pose(request: web.Request) -> web.Response:
+        if not _is_authorized(request, resolved_token):
+            return _unauthorized_response()
         try:
             body = await request.json() if request.body_exists else {}
         except Exception:
@@ -394,7 +435,9 @@ def create_bridge_app(
             }
         )
 
-    async def handle_cancel(_request: web.Request) -> web.Response:
+    async def handle_cancel(request: web.Request) -> web.Response:
+        if not _is_authorized(request, resolved_token):
+            return _unauthorized_response()
         t0 = time.perf_counter()
         cmd = create_cancel_navigation_command()
         state.last_command = cmd
@@ -412,13 +455,30 @@ def create_bridge_app(
         )
 
     async def handle_websocket(request: web.Request) -> web.WebSocketResponse:
+        if not _is_authorized(request, resolved_token):
+            return _unauthorized_response()
+
         ws = web.WebSocketResponse(heartbeat=15.0)
         await ws.prepare(request)
 
         role = request.query.get("role", "ros2").lower()
         target_set = state.monitor_clients if role == "monitor" else state.ros_clients
         peer = request.remote or "unknown"
+
+        # Chính sách single-active-node cho role=ros2: thay thế kết nối cũ tránh phát trùng lệnh
+        evicted_ros_clients = []
+        if role != "monitor":
+            evicted_ros_clients = [old_ws for old_ws in list(state.ros_clients) if old_ws is not ws]
+            state.ros_clients.clear()
         target_set.add(ws)
+
+        for old_ws in evicted_ros_clients:
+            try:
+                if not old_ws.closed:
+                    await old_ws.close(code=4000, message=b"Replaced by newer ros2 node")
+            except Exception as exc:
+                print(f"[⚠️ IPC BRIDGE] Lỗi đóng kết nối ros2 cũ khi thay thế ({peer}): {exc}")
+
         try:
             if role != "monitor":
                 state.last_ros_heartbeat = time.time()
@@ -452,8 +512,10 @@ def create_bridge_app(
 
                 elif msg.type == WSMsgType.ERROR:
                     break
-        except Exception:
-            pass
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            print(f"[⚠️ IPC BRIDGE] Lỗi luồng WebSocket ({peer}, role={role}): {exc}")
         finally:
             target_set.discard(ws)
             if role != "monitor":
@@ -487,10 +549,12 @@ class BridgeServerRunner:
         host: str = "0.0.0.0",
         port: int = DEFAULT_BRIDGE_PORT,
         on_telemetry: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+        auth_token: Optional[str] = None,
     ):
         self.host = host
         self.port = port
         self.on_telemetry = on_telemetry
+        self.auth_token = auth_token
         self.bound_port: int = port
 
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -525,7 +589,7 @@ class BridgeServerRunner:
         self._loop = loop
 
         async def _boot() -> None:
-            self._app = create_bridge_app(on_telemetry=self.on_telemetry)
+            self._app = create_bridge_app(on_telemetry=self.on_telemetry, auth_token=self.auth_token)
             self._runner = web.AppRunner(self._app, access_log=None)
             await self._runner.setup()
             site = web.TCPSite(self._runner, self.host, self.port)
@@ -570,6 +634,10 @@ class BridgeServerRunner:
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=3.0)
         self._thread = None
+        self._runner = None
+        self._app = None
+        self._loop = None
+        self.bound_port = self.port
 
 
 def main() -> None:

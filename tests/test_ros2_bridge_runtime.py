@@ -370,6 +370,184 @@ class TestROS2BridgeRuntime(unittest.TestCase):
         )
         self.assertEqual(r_nan.status_code, 400)
 
+    def test_10_bridge_token_auth_and_single_ros2_client_collision(self):
+        import requests
+
+        auth_runner = BridgeServerRunner(host="127.0.0.1", port=0, auth_token="secret-thesis-token")
+        auth_port = auth_runner.start(wait_timeout=5.0)
+        try:
+            # 1) Không có token -> /health vẫn mở để kiểm tra sống, nhưng REST điều khiển và /ws phải chặn 401
+            r_health = requests.get(f"http://127.0.0.1:{auth_port}/health", timeout=2.0)
+            self.assertEqual(r_health.status_code, 200)
+            self.assertTrue(r_health.json()["auth_required"])
+
+            r_unauth = requests.post(f"http://127.0.0.1:{auth_port}/api/stop", timeout=2.0)
+            self.assertEqual(r_unauth.status_code, 401)
+
+            async def _auth_and_collision():
+                ws_bad = StdlibWebSocketClient(f"ws://127.0.0.1:{auth_port}/ws?role=ros2", auth_token="wrong")
+                with self.assertRaises(ConnectionError):
+                    await ws_bad.connect()
+
+                ws1 = StdlibWebSocketClient(f"ws://127.0.0.1:{auth_port}/ws?role=ros2", auth_token="secret-thesis-token")
+                await ws1.connect()
+                _ = json.loads(await ws1.recv_text(timeout=2.0))
+
+                # Kết nối node ros2 thứ 2 -> tự động thay thế ws1 (single-active-node)
+                ws2 = StdlibWebSocketClient(f"ws://127.0.0.1:{auth_port}/ws?role=ros2", auth_token="secret-thesis-token")
+                await ws2.connect()
+                _ = json.loads(await ws2.recv_text(timeout=2.0))
+                await asyncio.sleep(0.05)
+
+                self.assertEqual(len(auth_runner.state.ros_clients), 1)
+
+                auth_client = ROSBridgeClient(host="127.0.0.1", port=auth_port, auth_token="secret-thesis-token")
+                loop = asyncio.get_running_loop()
+                res_stop = await loop.run_in_executor(None, auth_client.emergency_stop)
+                self.assertTrue(res_stop["ok"])
+                self.assertEqual(res_stop["delivered_to_ros"], 1)
+
+                msg2 = json.loads(await ws2.recv_text(timeout=2.0))
+                self.assertEqual(msg2["action"], "emergency_stop")
+                # ws1 đã bị thay thế nên phải đóng hoặc nhận None
+                self.assertIsNone(await ws1.recv_text(timeout=1.0))
+
+                await ws1.close()
+                await ws2.close()
+
+            asyncio.run(_auth_and_collision())
+        finally:
+            auth_runner.stop()
+            self.assertIsNone(auth_runner._app)
+            self.assertIsNone(auth_runner._loop)
+
+    def test_11_ws_client_fragmentation_timeout_payload_cap_and_wsl_gateway(self):
+        import struct
+        import tempfile
+        from unittest.mock import patch
+        from src.ros.ws_client import _encode_frame, build_candidate_bridge_urls, get_wsl_gateway_ip
+
+        # 1) _encode_frame >= 65536 bytes (mã độ dài 64-bit: 127)
+        big_payload = b"a" * 70000
+        big_frame = _encode_frame(0x1, big_payload)
+        self.assertEqual(big_frame[1] & 0x7F, 127)
+        self.assertEqual(struct.unpack("!Q", big_frame[2:10])[0], 70000)
+
+        # 2) get_wsl_gateway_ip() parse /proc/net/route & fallback /etc/resolv.conf
+        with tempfile.TemporaryDirectory() as td:
+            route_p = Path(td) / "route"
+            resolv_p = Path(td) / "resolv.conf"
+            # 172.22.160.1 in little-endian hex = 01A016AC
+            route_p.write_text(
+                "Iface\tDestination\tGateway\tFlags\n"
+                "eth0\t00000000\t01A016AC\t0003\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(get_wsl_gateway_ip(str(route_p), str(resolv_p)), "172.22.160.1")
+
+            route_p.write_text("Iface\tDestination\tGateway\tFlags\n", encoding="utf-8")
+            resolv_p.write_text("nameserver 127.0.0.1\nnameserver 192.168.65.2\n", encoding="utf-8")
+            self.assertEqual(get_wsl_gateway_ip(str(route_p), str(resolv_p)), "192.168.65.2")
+
+        with patch("src.ros.ws_client.get_wsl_gateway_ip", return_value="172.22.160.1"), \
+             patch.dict("os.environ", {"ROS_BRIDGE_HOST": ""}, clear=False):
+            urls = build_candidate_bridge_urls(explicit_host=None, port=8765, path="/ws?role=ros2")
+            self.assertEqual(urls, ["ws://172.22.160.1:8765/ws?role=ros2", "ws://127.0.0.1:8765/ws?role=ros2"])
+
+        # 3) Fragmentation qua timeout & chặn payload vượt ngưỡng max_payload_bytes & status 500 giả '101'
+        async def _raw_ws_tests():
+            # Test A: HTTP 500 có chứa '101' vẫn phải bị từ chối handshake
+            async def handle_bad_http(_reader, writer):
+                await _reader.readuntil(b"\r\n\r\n")
+                writer.write(b"HTTP/1.1 500 Error 101\r\nContent-Length: 0\r\n\r\n")
+                await writer.drain()
+                writer.close()
+
+            srv_bad = await asyncio.start_server(handle_bad_http, "127.0.0.1", 0)
+            bad_port = srv_bad.sockets[0].getsockname()[1]
+            try:
+                c_bad = StdlibWebSocketClient(f"ws://127.0.0.1:{bad_port}/ws")
+                with self.assertRaises(ConnectionError):
+                    await c_bad.connect()
+            finally:
+                srv_bad.close()
+                await srv_bad.wait_closed()
+
+            # Test B: Phân mảnh 2 frame bị timeout ở giữa vẫn ghép đủ, và frame quá max_payload_bytes bị ngắt sạch
+            import base64, hashlib
+
+            async def handle_frag_and_oversize(reader, writer):
+                req = (await reader.readuntil(b"\r\n\r\n")).decode("latin-1")
+                ws_key = ""
+                for ln in req.split("\r\n"):
+                    if ln.lower().startswith("sec-websocket-key:"):
+                        ws_key = ln.split(":", 1)[1].strip()
+                accept = base64.b64encode(
+                    hashlib.sha1((ws_key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")).digest()
+                ).decode("ascii")
+                writer.write(
+                    b"HTTP/1.1 101 Switching Protocols\r\n"
+                    b"Upgrade: websocket\r\n"
+                    b"Connection: Upgrade\r\n"
+                    + f"Sec-WebSocket-Accept: {accept}\r\n\r\n".encode("ascii")
+                )
+                await writer.drain()
+                # Frame 1: FIN=0, text "Xin "
+                writer.write(bytes([0x01, 4]) + b"Xin ")
+                await writer.drain()
+                await asyncio.sleep(0.18)
+                # Frame 2: FIN=1, continuation "chao!"
+                writer.write(bytes([0x80, 5]) + b"chao!")
+                await writer.drain()
+                # Frame 3: Oversized 100 bytes (client max=64)
+                writer.write(bytes([0x81, 100]) + (b"x" * 100))
+                await writer.drain()
+                await asyncio.sleep(0.1)
+                writer.close()
+
+            srv_frag = await asyncio.start_server(handle_frag_and_oversize, "127.0.0.1", 0)
+            frag_port = srv_frag.sockets[0].getsockname()[1]
+            try:
+                client = StdlibWebSocketClient(f"ws://127.0.0.1:{frag_port}/ws", max_payload_bytes=64)
+                await client.connect()
+                with self.assertRaises(asyncio.TimeoutError):
+                    await client.recv_text(timeout=0.05)
+                msg = await client.recv_text(timeout=1.0)
+                self.assertEqual(msg, "Xin chao!")
+                # Frame vượt 64 bytes -> đóng sạch và trả None
+                self.assertIsNone(await client.recv_text(timeout=1.0))
+                await client.close()
+            finally:
+                srv_frag.close()
+                await srv_frag.wait_closed()
+
+        asyncio.run(_raw_ws_tests())
+
+    def test_12_nlu_motion_question_guard_and_word_boundary_alias(self):
+        from unittest.mock import patch
+
+        # 1) Câu nghi vấn chứa động từ chuyển động KHÔNG được lái robot
+        self.assertIsNone(parse_robot_voice_command("Có cần lùi lại xếp hàng không?"))
+        self.assertIsNone(parse_robot_voice_command("Làm thủ tục có phải tiến lên quầy không?"))
+        self.assertIsNone(parse_robot_voice_command("Khi nào cần quay trái vậy?"))
+
+        # 2) Khớp alias theo ranh giới từ (không dính substring 'cho_sac' trong 'cho_sach')
+        self.assertIsNone(parse_robot_voice_command("Ở đây chỗ sạch sẽ quá"))
+        nav_non_match = parse_robot_voice_command("Đi tới phòng chờ sạch sẽ")
+        self.assertIsNotNone(nav_non_match)
+        self.assertEqual(nav_non_match["intent"], "unknown_waypoint")
+
+        # 3) Nav2 stale False re-check từ /health trong execute_voice_command
+        fake_res = {
+            "ok": True,
+            "ros_connected": True,
+            "nav2_ready": False,
+        }
+        with patch.object(self.client, "navigate_to", return_value=fake_res), \
+             patch.object(self.client, "get_health", return_value={"status": "ok", "nav2_ready": True}):
+            out = self.client.execute_voice_command("Dẫn tôi tới phòng một cửa")
+            self.assertIn("xin mời quý khách đi theo em", out["answer"].lower())
+
 
 if __name__ == "__main__":
     unittest.main()

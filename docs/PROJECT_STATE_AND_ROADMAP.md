@@ -1,6 +1,6 @@
 # 📘 BÁO CÁO TỔNG QUAN DỰ ÁN & TIẾN ĐỘ THỰC HIỆN LUẬN VĂN (PROJECT STATE & ROADMAP)
 
-> **Cập nhật lần cuối:** 27/11/2026 (Tuần 6 - Sprint 6: Giải quyết dứt điểm **Điểm nghẽn 2** [Full-Duplex Barge-in `< 50 ms`], **Điểm nghẽn 5** [`UnifiedLLMAdapter` tại `src/llm_adapter.py`], **Điểm nghẽn 7** [SQLite WAL Persistent Sessions], bổ sung **Proactive Next-Question Suggestion** [0 ms DST], vá kiểm toán hệ thống & triển khai 5 tối ưu an toàn [**Piper Pre-warm**, **Vectorized HUD Canvas Cache**, **Hybrid BM25+Cosine RRF**, **Kalman 2D Tracker**, **YOLO Idle Throttle**]; nâng kiểm thử lên **`179/179` tests / 23 suites** [`178 pass, 1 expected failure`])  
+> **Cập nhật lần cuối:** 03/12/2026 (Nhánh `optimize` — Sprint 6 [Tag `v1.2-pre-hardware`] + **Phase B Đợt 1**: Làm gọn RAG 2–4 câu, gia cố `BM25Lite`/Web Fallback, đo đạc toàn hệ thống & tối ưu Laptop [Cold-Start song song `-48%`, RAG 3-tier Cache `0.24 ms` Warm P50, STT `beam=2`/`warm_up`, Piper ONNX WAV Cache], và gia cố **Cầu nối ROS 2 Đợt 1** [`ROS_BRIDGE_TOKEN`, Single-Active `ros2`, WS fragmentation/cap, NLU guards]; **`209/209` tests / 24 suites** [`208 pass, 1 expected failure`])  
 > **Người thực hiện:** Huỳnh Văn Quang Chiến  
 > **Giảng viên hướng dẫn:** TS. Lê Thanh Lành  
 > **Đề tài chính thức đăng ký:**  
@@ -80,7 +80,7 @@ prototype/
 │   ├── launch/              # robot_slam_mapping.launch.py & robot_nav2_navigation.launch.py
 │   ├── maps/                # Bản đồ office_slam_map.yaml/.pgm vừa quét & ảnh preview
 │   └── scripts/             # auto_slam_explorer.py (quét SLAM tự hành tránh cột)
-├── tests/                   # 23 Bộ kiểm thử tự động unittest (179 Tests)
+├── tests/                   # 24 Bộ kiểm thử tự động unittest (209 Tests)
 │   ├── test_text_normalizer.py # 8 ca test: Chuẩn hóa số tiền VNĐ, ngày tháng, URL, viết tắt
 │   ├── test_tracker_mot.py  # 10 ca test: MOT IoU Tracker (=1/3), TTL chào, ẩn ghost (>2), bù omega_z
 │   ├── test_guardrail.py    # 8 ca test: Lọc rác, chửi thề, tán gẫu, lạc đề, Prompt Injection (<0.02ms)
@@ -93,17 +93,20 @@ prototype/
 │   ├── test_direction2_integration.py # 7 ca test: Tích hợp Hướng 2 + Token-to-Speech & Open Circuit
 │   ├── test_circuit_breaker_conditions.py # 6 ca test: Mock edge_tts.Communicate, lag 9.3s, _now_monotonic()
 │   ├── test_vietnamese_segmentation_benchmark.py # 2 ca test: Benchmark 20 câu tiếng Việt + ca biên
-│   ├── test_audio_recorder_stt.py # 9 ca test: Peak normalization x4.7, đệm 0.3s, record_until_event, Whisper STT
+│   ├── test_audio_recorder_stt.py # 13 ca test: Peak normalization x4.7, đệm 0.3s, record_until_event, Whisper STT, beam/lock/warm_up
 │   ├── test_ros2_ipc_bridge.py # 8 ca test: Giao thức ROS 2 IPC, Goal Pose, /cmd_vel E-Stop, /odom
 │   ├── test_rag_advanced.py # 10 ca test: Lọc nhiễu, Contextual Header + dòng 2, Cosine, query_stream(), Web Fallback
 │   ├── test_negative_and_stress.py # 7 ca test (1 xfail): Prompt Injection thuần, Stress 5.280 ký tự, NaN/Inf, Barge-in PASS
-│   ├── test_local_tts.py    # 7 ca test: Piper ONNX, SAPI5, Chime fallback trong TemporaryDirectory
-│   ├── test_ros2_bridge_runtime.py # 9 ca test: Runtime E2E WS <50ms, khẩu lệnh trực tiếp, Voice Feedback
+│   ├── test_local_tts.py    # 8 ca test: Piper ONNX, WAV Cache, SAPI5, Chime fallback trong TemporaryDirectory
+│   ├── test_ros2_bridge_runtime.py # 12 ca test: Runtime E2E WS <50ms, Token Auth, Single-ros2, Fragment/WSL/NLU guards
 │   ├── test_benchmark_week5_report.py # 4 ca test: Thống kê, request_id, map_xy & báo cáo Tuần 5
 │   ├── test_ros2_bridge_node.py # 7 ca test: Node ROS 2 (stub rclpy) E-Stop 100Hz, twist_mux, cancel goal, watchdog
-│   ├── test_web_search_rag.py # 4 ca test: TavilyWebSearch (key, .gov.vn, HTTP 401/429/timeout) & query_web_search
-│   ├── test_pipeline_and_vision_modules.py # 10 ca test: Chọn làm rõ '1', Pipeline VQA/ROS/cleanup, Detector, HUD, Camera, WS, AutoSLAM
-│   └── test_sprint6_enhancements.py # 23 ca test: UnifiedLLMAdapter, SQLite WAL, Proactive DST, Barge-in <50ms, Audit Fixes & Tối ưu Hệ thống
+│   ├── test_startup_resilience.py # 10 ca test: Chống sập lúc khởi động & cleanup boot_pool khi khởi tạo lỗi
+│   ├── test_web_search_rag.py # 11 ca test: TavilyWebSearch, BM25/Anaphora/Web Fallback hardening, RAG 3-tier Cache & warm_up
+│   ├── test_pipeline_and_vision_modules.py # 10 ca test: Chọn làm rõ '1', VQA/ROS/cleanup, Detector, HUD, Camera, WS, AutoSLAM
+│   └── test_sprint6_enhancements.py # 28 ca test: UnifiedLLMAdapter, SQLite WAL, Proactive DST, Barge-in <50ms, Audit Fixes & Tối ưu
+├── benchmark_system_baseline.py # [PHASE B] Đo đạc toàn hệ thống trước & sau tối ưu trên laptop
+├── plot_system_baseline.py  # [PHASE B] Sinh 4 biểu đồ PNG Baseline/Pareto/Before-After tại docs/
 ├── benchmark_week5_ros2.py  # [SPRINT 5] Thực nghiệm tự động >=30 E-Stop, Nav2 E2E & Edge Cases
 ├── benchmark_week5_report.py# [SPRINT 5] Xuất CSV, vẽ đồ thị Matplotlib & Markdown Report Tuần 5
 ├── dev_mode.py              # Dashboard Telemetry HUD 960x720 & Phím tắt thử nghiệm
@@ -151,7 +154,7 @@ prototype/
 
 ### Kết quả Nghiệm thu Kiểm thử Tự động Toàn diện
 
-Toàn bộ **179/179 ca kiểm thử tự động** (`23 suites`) qua công cụ `unittest` đều vượt qua (**`178 pass, 1 expected failure`**; gồm 19 suite không dùng asyncio [150 tests] chạy trong sandbox + 4 suite asyncio [`test_direction2_integration`, `test_local_tts`, `test_circuit_breaker_conditions`, `test_ros2_bridge_runtime`] [29 tests]):
+Toàn bộ **209/209 ca kiểm thử tự động** (`24 suites`) qua công cụ `unittest` đều vượt qua (**`208 pass, 1 expected failure`**; gồm 20 suite không dùng asyncio [`176` tests] + 4 suite asyncio [`test_direction2_integration`, `test_local_tts`, `test_circuit_breaker_conditions`, `test_ros2_bridge_runtime`] [`33` tests]):
 1. [`tests/test_text_normalizer.py`](file:///d:/Thesis/prototype/tests/test_text_normalizer.py): **8/8 tests PASS** (Chuẩn hóa số tiền VNĐ, link Markdown `[name](url)`, năm/tháng, `"v.v."`, ký tự đặc biệt).
 2. [`tests/test_tracker_mot.py`](file:///d:/Thesis/prototype/tests/test_tracker_mot.py): **10/10 tests PASS** (Thuật toán IoU `1/3`, chống gán trùng ID, TTL chào, ẩn ghost track `missing_frames > 2`, giữ biên bbox khi bù $\omega_z$).
 3. [`tests/test_guardrail.py`](file:///d:/Thesis/prototype/tests/test_guardrail.py): **8/8 tests PASS** (Lọc rác âm thanh, chửi thề không chặn `"đc"`/`"100000"`, Persona chit-chat, ngoài phạm vi, Prompt Injection & `< 0.02ms`).
@@ -231,8 +234,9 @@ python dev_mode.py                    # Khởi chạy chế độ Dev Mode Telem
 python main.py --mode receptionist    # Khởi chạy thẳng Lễ tân đón khách
 python benchmark_week5_ros2.py        # Chạy Benchmark Tuần 5 (>=30 E-Stop + Nav2 E2E + Edge)
 
-# 3. Chạy Toàn bộ 179 ca Kiểm thử Tự động Chuẩn hóa (Unittest - 23 Suites)
+# 3. Chạy Toàn bộ 209 ca Kiểm thử Tự động Chuẩn hóa (Unittest - 24 Suites)
 python -m unittest discover -s tests -v
+python benchmark_system_baseline.py --prefix benchmark_system_optimized  # Đo hiệu năng toàn hệ thống Phase B
 ```
 
 ### B. Phía WSL Ubuntu (Phân hệ ROS 2 & Robot)
@@ -426,9 +430,10 @@ flowchart TD
 2. **[ĐÃ HOÀN THÀNH] Hợp nhất LLM Adapter (`UnifiedLLMAdapter` - Điểm nghẽn 5), SQLite Session Store (Điểm nghẽn 7) & Proactive DST:**
    - `src/llm_adapter.py` thống nhất RAG (`langchain_google_genai`) và VQA (`google.genai`); SQLite WAL bền vững (`SESSION_DB_PATH`) chống JSON lỗi với `turn_id` đơn điệu; `suggest_next_questions()` (0 ms DST) gợi ý câu hỏi kế tiếp trên CLI & HUD.
    - Đã hoàn tất vá kiểm toán toàn hệ thống (`dev_mode`, `ambiguity_detector` ngưỡng `0.70`, `pipeline` busy/status, `ingest` `.bak`/`python-docx`, `detector` lazy `YOLO`), triển khai 5 tối ưu an toàn (**Piper ONNX Pre-warm**, **Vectorized HUD Canvas Cache**, **Hybrid BM25+Cosine RRF**, **Kalman 2D Tracker**, **YOLO Idle Throttle**), hoàn tất Demo offline trước GVHD, và vá hậu kiểm (`visual_context.py` từ khóa VQA, `stt.py` chống hallucination khoảng lặng, `recorder.py` phân vị `99.5%` + `AUDIO_INPUT_DEVICE`), nâng kiểm thử lên **`195/195` tests (`24 suites`: `166` non-asyncio + `29` asyncio)**.
-3. **Định hướng Phần cứng Thực tế (`UBTECH Alpha Mini` — Dự kiến đầu năm sau) & Kế hoạch Tuần tới:**
+3. **Định hướng Phần cứng Thực tế (`UBTECH Alpha Mini` — Dự kiến đầu năm sau) & Kế hoạch Phase B:**
    - **Đặc tả Phần cứng Mục tiêu:** **UBTECH Alpha Mini** (Humanoid mini nền Android, giao tiếp Wi-Fi LAN qua **`alphamini` Python SDK** / `mini.mini_sdk` với các API khớp servo cử chỉ, mắt LED biểu cảm, camera, micro/loa, cảm biến hồng ngoại, con quay hồi chuyển, chạm đầu; không có LiDAR 2D/bánh xe vi sai như TurtleBot3).
-   - **Mục tiêu Tuần tới (trước khi nhận robot):** Sửa lỗi trải nghiệm thực tế (làm gọn câu trả lời RAG khi đọc loa, tinh chỉnh STT/Mic), đo profiling và tối ưu thời gian phản hồi End-to-End (`STT + LLM TTFT + TTS`), và thiết kế sẵn lớp trừu tượng `AlphaMiniAdapter` tương thích với kiến trúc cầu nối hiện tại.
+   - **Kết quả Phase B đã xong (`03/12/2026` — Nhánh `optimize`):** Làm gọn câu trả lời RAG (`2.25` câu / `~221` ký tự), gia cố `BM25Lite`/Web Fallback/Anaphora, đo đạc toàn hệ thống ([`system_baseline_benchmark_report.md`](file:///d:/Thesis/prototype/docs/system_baseline_benchmark_report.md)), tối ưu laptop (**Cold-Start song song `-48%`** `7.64s -> 3.97s`, **RAG 3-tier Cache `0.24 ms` Warm P50**, **STT `beam=2`/`warm_up` + `_transcribe_lock`**, **Piper ONNX WAV Cache `7.7 ms`**), và hoàn tất **Đợt 1 Cầu nối ROS 2** (`ROS_BRIDGE_TOKEN`, Single-Active `ros2`, WS fragmentation/cap, NLU guards; **`209/209` tests / `24 suites`**).
+   - **Tiếp theo (Phase B Đợt 2 & Chuẩn bị Phần cứng):** Mở Ubuntu WSL 2 + Gazebo/`twist_mux` kiểm thử thực tế `ros2_bridge_node.py` (`/estop_lock` `TRANSIENT_LOCAL`, bỏ quét đồ thị 100 Hz, race goal A/B, `_sender()` `asyncio.Event`), merge `optimize -> main`, và thiết kế lớp `AlphaMiniAdapter`.
 2. **Kiến trúc TTS Lai Đa tầng với Piper ONNX Cục bộ (Hybrid Dual-Engine TTS) - [ĐÃ HOÀN THÀNH SỚM TRONG SPRINT 4]:**
    - Đã tích hợp mô hình nơ-ron Piper ONNX VITS tiếng Việt (`vi_VN-vais1000-medium.onnx` ~60.3MB) chạy nội bộ trên CPU với thời gian tổng hợp chỉ ~0.10s/câu.
    - Cơ chế tự động chuyển mạch (Hybrid Auto-switch) kèm Khóa tính nhất quán giọng đọc (`Voice Consistency Lock`): Ưu tiên giọng online khi mạng mượt, tự động chuyển sang Piper TTS và khóa cố định phiên khi mạng chập chờn, loại bỏ triệt để hiện tượng đổi giọng giữa chừng.

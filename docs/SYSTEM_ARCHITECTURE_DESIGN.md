@@ -4,7 +4,7 @@
 > **Tên đề tài tiếng Anh:** *Design and Implementation of an Autonomous Mobile AI Assistant Robot Using ROS 2, SLAM, and Large Language Models*  
 > **Sinh viên thực hiện:** Huỳnh Văn Quang Chiến  
 > **Giảng viên hướng dẫn:** TS. Lê Thanh Lành  
-> **Cập nhật lần cuối:** 27/11/2026 (Tuần 6 - Sprint 6: Giải quyết **Điểm nghẽn 2, 5, 7** + **Proactive Next-Question Suggestion (DST 0 ms)** + Vá kiểm toán + 5 Tối ưu hiệu năng [**Piper Pre-warm**, **HUD Vector Cache**, **Hybrid BM25+Cosine**, **Kalman 2D**, **Idle Throttle**] & **179/179 Unit Tests [23 suites]**)  
+> **Cập nhật lần cuối:** 03/12/2026 (Nhánh `optimize` — Sprint 6 + **Phase B Đợt 1**: Rút gọn câu trả lời RAG cho loa 2–4 câu, gia cố `BM25Lite` & Web Fallback, song song hóa Cold-Start `-48%`, RAG 3-tier LRU/TTL Cache, STT `WHISPER_BEAM_SIZE=2`/`warm_up`, Piper ONNX pre-warm + WAV cache, gia cố bảo mật/độ bền cầu nối ROS 2 [`ROS_BRIDGE_TOKEN`, Single-Active `ros2`, WS fragmentation/cap, NLU guards] & **209/209 Unit Tests [24 suites]**)  
 
 ---
 
@@ -88,8 +88,8 @@ flowchart TB
   - Hỗ trợ 2 chế độ: **Push-to-Talk (PTT)** (nhấn Enter để bắt đầu nói) và **Voice Activity Detection (VAD)**.
   - **Hiệu chuẩn tiếng ồn động (Dynamic Noise Floor Calibration):** Lấy mẫu $300\text{ ms}$ đầu tiên để đo $RMS_{ambient}$ và nâng ngưỡng kích hoạt: $\text{Threshold} = \max(0.015, RMS_{ambient} \times 1.6)$, giúp mic hoạt động ổn định kể cả khi có quạt gió hoặc tiếng ồn điều hòa.
 - **Nhận diện Giọng nói STT (`src/audio/stt.py`):**
-  - Mô hình: `Faster-Whisper` (bản `medium` hoặc `base`), nạp trực tiếp lên GPU NVIDIA qua CUDA (FP16 compute type) kèm VAD filtering lọc khoảng lặng.
-  - Tốc độ nhận diện tiếng Việt: $\sim 0.25\text{ -- }0.45\text{ s}$ cho một câu nói $3\text{ -- }5\text{ giây}$.
+  - Mô hình: `Faster-Whisper` (`medium` hoặc `small`/`base`), nạp trên GPU NVIDIA qua CUDA (`float16`), hỗ trợ `WHISPER_BEAM_SIZE` (mặc định `2`), `WHISPER_VAD_FILTER` (mặc định `false` khi đầu vào đã qua VAD ở `recorder.py`), `warm_up()` kernel đồng bộ qua `_transcribe_lock`, và `DEFAULT_ADMIN_PROMPT` chống rò chữ tiền tố.
+  - Tốc độ đo kiểm thực tế trên laptop (`medium b=2`): $\sim 0.58\text{ -- }0.68\text{ s}$ cho câu hỏi $3\text{ s}$ (`small b=2` đạt $\sim 0.25\text{ s}$); RTF $0.136$ trên đoạn thoại $12\text{ s}$.
 - **Phát âm Giọng nói TTS (`src/audio/tts.py`):**
   - Công nghệ: `Edge-TTS` với giọng đọc công vụ ấm áp chuẩn tiếng Việt (`vi-VN-HoaiMyNeural`).
   - **Bộ chuẩn hóa phát âm (`text_normalizer.py`):** Tự động chuyển đổi các từ viết tắt công vụ (`CCCD` $\rightarrow$ "căn cước công dân", `VNeID` $\rightarrow$ "vê nê ai đi", `Mẫu CT01` $\rightarrow$ "mẫu xê tê không một", `dichvucong.gov.vn` $\rightarrow$ "cổng dịch vụ công quốc gia").
@@ -121,8 +121,9 @@ flowchart TB
 - **Cơ sở Dữ liệu Vector Cục bộ (`src/rag/ingest.py` & `src/rag/retriever.py`):**
   - Chia nhỏ văn bản đệ quy ưu tiên theo Điều/Khoản luật Việt Nam (`chunk_size = 800`, `chunk_overlap = 150`).
   - Đồng bộ kích thước vector embedding 3072 chiều (`gemini-embedding-001`), sao lưu dự phòng `.bak` trước khi làm sạch `VECTOR_DB_DIR`/collection và tự khôi phục nếu Embedding API lỗi, kèm fallback đọc `.docx` qua `python-docx`.
-  - Cổng chặn tương đồng `SIMILARITY_THRESHOLD = 0.70` (`hnsw:space: cosine`) bảo vệ chống AI ảo giác; thống nhất cấu hình LLM/VQA qua `UnifiedLLMAdapter` (`src/llm_adapter.py`).
-  - Tích hợp **Anaphora Resolution**: Tự động nhận diện câu hỏi tắt/đại từ thay thế (*"cần giấy tờ gì?"*, *"lệ phí bao nhiêu?"*) để làm giàu câu truy vấn vector dựa trên thủ tục đã ghim trong phiên.
+  - Cổng chặn tương đồng `SIMILARITY_THRESHOLD = 0.70` (`hnsw:space: cosine`) kèm **Hybrid `BM25Lite` + Cosine RRF** (chặn nâng điểm nhầm truy vấn OOD dài khi điểm dense dưới `dense_context_floor`); thống nhất cấu hình LLM/VQA qua `UnifiedLLMAdapter` (`src/llm_adapter.py`).
+  - **RAG 3-tier Cache & TTS Prompt Conciseness:** Tích hợp `_TTLLRUCache` cho Query Embedding, Retrieval `docs_with_scores`, và Local RAG Response (`query()` / `query_stream()` đạt `0.24 ms` P50 với FAQ lặp), kèm `warm_up()` TLS pool và siết `ADMIN_RAG_SYSTEM_PROMPT` về **2–4 câu ngắn** (`~221` ký tự / `2.25` câu trung bình).
+  - Tích hợp **Anaphora Resolution** cho cả Local RAG lẫn Tavily Web Fallback (có lọc `unrelated_topic_markers` chống gắn nhầm thủ tục cũ khi người dân đổi chủ đề sang thời tiết/visa).
 - **Tìm kiếm Internet Thích ứng (Adaptive Web Search Fallback - `src/rag/web_search.py`):**
   - Tự động phân loại: Câu hỏi thủ tục $\rightarrow$ Ưu tiên domain `.gov.vn`, tự động đính kèm Hộp Cảnh báo và trích dẫn URL; Câu hỏi đời sống (thời tiết) $\rightarrow$ Mở rộng toàn mạng kèm ngày tháng thời gian thực, phản hồi tự nhiên không gắn cảnh báo một cửa.
 
@@ -214,7 +215,7 @@ flowchart TB
 | **Bộ theo dõi MOT Tracking** | IoU Tracker (`RLock`, ẩn ghost `>2`) + bù trừ $\omega_z$ (`/odom`) | **$0.08\text{ ms}$** | Gán Track ID chuẩn xác, giữ ID khi xoay, reset khi mất `/odom > 0.6s` |
 | **Hỏi đáp thị giác Multimodal VQA** | Camera Snapshot + Gemini Vision | $2.15\text{ s}$ | Nhận diện chính xác ngữ cảnh thực tế (khuôn mặt, kính, mic, giấy tờ) |
 | **Cầu nối & Điều hướng Nav2 (Tuần 5)** | Gazebo Sim 10.5.0 + SLAM + Nav2 + IPC `:8765` (`20:57:28`, `RTF ≈ 0.192`) | **8/8 Nav2**, **6/6 Edge**, **26/30 E-Stop** | Non-blocking Action + `goal_id` isolation + BT XML + `PolygonStop=0.16m` |
-| **Tổng hợp kiểm thử tự động** | `unittest` 23 test suites | **179/179 (`178 PASS, 1 xfail`)** | Bao phủ AI, Hybrid BM25+Cosine `0.70`, Web Search, Vision/HUD Cache, Kalman 2D MOT, Sprint 6 & ROS 2 Bridge Node (`stubbed rclpy`) |
+| **Tổng hợp kiểm thử tự động** | `unittest` 24 test suites | **209/209 (`208 PASS, 1 xfail`)** | Bao phủ AI, RAG Cache/BM25, STT/Piper Cache, ROS 2 Auth/Single-Node/WS/NLU (`stubbed rclpy`) & Startup Resilience (`176` non-asyncio + `33` asyncio) |
 
 ---
 
