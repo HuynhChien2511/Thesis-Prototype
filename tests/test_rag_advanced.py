@@ -213,6 +213,96 @@ class TestRAGAdvanced(unittest.TestCase):
                 {"hnsw:space": "cosine"},
             )
 
+    def test_11_local_fast_path_hits_indomain_and_defers_ood_and_unseen_codes(self):
+        """11. Kiểm tra Local Fast-Path tăng tốc câu hỏi rõ ràng nhưng vẫn đẩy OOD/mã lạ về Dense Retrieval."""
+        from src.rag.retriever import BM25Lite, _LocalFastIndex
+
+        docs = [
+            Document(
+                page_content="[THỦ TỤC: CẤP THẺ CĂN CƯỚC]\n(Ban hành kèm theo Luật Căn cước số 26/2023/QH15)\nĐiều 1. Đối tượng.\nCông dân từ đủ 14 tuổi trở lên bắt buộc làm thẻ căn cước.",
+                metadata={"source_file": "thu_tuc_cap_the_can_cuoc.txt"},
+            ),
+            Document(
+                page_content="[THỦ TỤC: CẤP THẺ CĂN CƯỚC]\n(Ban hành kèm theo Luật Căn cước số 26/2023/QH15)\nĐiều 5. Lệ phí thực hiện.\nMiễn lệ phí cấp lần đầu; thu lệ phí theo biểu mức Bộ Tài chính khi cấp lại.",
+                metadata={"source_file": "thu_tuc_cap_the_can_cuoc.txt"},
+            ),
+            Document(
+                page_content="[THỦ TỤC: ĐĂNG KÝ TẠM TRÚ]\n(Ban hành kèm theo Luật Cư trú số 68/2020/QH14)\nĐiều 4. Thời hạn giải quyết.\nTrong thời hạn 03 ngày làm việc kể từ ngày nhận đủ hồ sơ hợp lệ.",
+                metadata={"source_file": "thu_tuc_dang_ky_tam_tru.txt"},
+            ),
+            Document(
+                page_content="[THỦ TỤC: ĐĂNG KÝ KẾT HÔN TRONG NƯỚC]\n(Ban hành kèm theo Luật Hộ tịch số 60/2014/QH13)\nĐiều 2. Giấy tờ phải nộp.\nTờ khai đăng ký kết hôn và Giấy xác nhận tình trạng hôn nhân.",
+                metadata={"source_file": "thu_tuc_dang_ky_ket_hon.txt"},
+            ),
+            Document(
+                page_content="[THỦ TỤC: CẤP HỘ CHIẾU PHỔ THÔNG TRONG NƯỚC]\n(Ban hành kèm theo Luật Xuất cảnh số 49/2019/QH14)\nĐiều 5. Lệ phí.\nNộp trực tuyến là 160.000 đồng/cuốn.",
+                metadata={"source_file": "thu_tuc_cap_ho_chieu.txt"},
+            ),
+        ]
+        # Bổ sung đủ >= 10 chunks giả lập CSDL thực tế
+        for i in range(6):
+            docs.append(
+                Document(
+                    page_content=f"[THỦ TỤC: ĐĂNG KÝ KHAI SINH]\nĐiều {i+1}. Nội dung bổ sung {i}.",
+                    metadata={"source_file": "thu_tuc_dang_ky_khai_sinh.txt"},
+                )
+            )
+
+        bm25 = BM25Lite(docs)
+        fast_idx = _LocalFastIndex(docs)
+
+        # In-domain rõ ràng -> fast-path khớp đúng chunk Điều luật
+        hit_fee = fast_idx.try_retrieve("Lệ phí cấp lại thẻ căn cước là bao nhiêu?", bm25=bm25, k=3)
+        self.assertIsNotNone(hit_fee)
+        top_doc, top_score = hit_fee[0][0]
+        self.assertIn("Điều 5.", top_doc.page_content)
+        self.assertGreaterEqual(top_score, 0.80)
+
+        # Chịu lỗi STT 1 chữ ('gìn' ~ 'gì')
+        hit_stt = fast_idx.try_retrieve("Hồ sơ đăng ký kết hôn gồm những giấy tờ gìn.", bm25=bm25, k=3)
+        self.assertIsNotNone(hit_stt)
+        self.assertEqual(hit_stt[0][0][0].metadata["source_file"], "thu_tuc_dang_ky_ket_hon.txt")
+
+        # Mã văn bản lạ -> phải trả None để fallback về Dense Retrieval
+        self.assertIsNone(
+            fast_idx.try_retrieve("Thông tư 73/2024/TT-BTC quy định gì về lệ phí căn cước?", bm25=bm25, k=3)
+        )
+        # Câu hỏi OOD hoặc đối tượng ngoài phạm vi -> phải trả None
+        self.assertIsNone(fast_idx.try_retrieve("Làm thẻ căn cước cho chó được không?", bm25=bm25, k=3))
+        self.assertIsNone(fast_idx.try_retrieve("Thủ tục ly hôn đơn phương cần giấy tờ gì?", bm25=bm25, k=3))
+        self.assertIsNone(fast_idx.try_retrieve("Quy định thủ tục cấp hộ chiếu cho người định cư nước ngoài?", bm25=bm25, k=3))
+
+    def test_12_thinking_config_error_triggers_clean_stream_retry(self):
+        """12. Kiểm tra lỗi tham số thinking ở chunk đầu stream tự hạ cấu hình an toàn và thử lại không mất câu trả lời."""
+        rag = self._make_isolated_rag(similarity_threshold=0.55)
+        mock_doc = Document(
+            page_content="Điều 4. Thời hạn giải quyết đăng ký tạm trú là 03 ngày làm việc.",
+            metadata={"source_file": "thu_tuc_dang_ky_tam_tru.txt"},
+        )
+        rag.llm = type("DummyLLM", (), {"thinking_budget": 0, "reasoning_effort": None})()
+
+        class FlakyChain:
+            def __init__(self):
+                self.calls = 0
+
+            def stream(self, inputs):
+                self.calls += 1
+                if self.calls == 1:
+                    raise ValueError("400 INVALID_ARGUMENT: thinking_budget is not supported for this model")
+                yield "Thời hạn là 03 ngày làm việc. "
+                yield "Căn cứ Luật Cư trú, Điều 4."
+
+        rag.chain = FlakyChain()
+        with patch.object(rag.vector_store, "similarity_search_with_relevance_scores", return_value=[(mock_doc, 0.90)]):
+            prep = rag.query_stream("Đăng ký tạm trú mất bao lâu?")
+            text = "".join(prep["token_stream"]())
+            res = prep["finalize"]()
+
+        self.assertIn("03 ngày làm việc", text)
+        self.assertTrue(res["found_in_docs"])
+        self.assertIsNone(rag.llm.thinking_budget)
+        self.assertEqual(rag.chain.calls, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

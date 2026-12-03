@@ -52,6 +52,23 @@ class TestUnifiedLLMAdapterPoint5(unittest.TestCase):
             self.assertEqual(kwargs["timeout"], 25.0)
             self.assertEqual(kwargs["max_retries"], 2)
             self.assertEqual(kwargs["google_api_key"], "unit-test-key")
+            self.assertEqual(kwargs["max_output_tokens"], 240)
+
+    def test_chat_model_sets_model_family_thinking_defaults(self):
+        with patch.object(config_mod, "GOOGLE_API_KEY", "unit-test-key"), patch(
+            "langchain_google_genai.ChatGoogleGenerativeAI"
+        ) as mock_chat:
+            adapter = UnifiedLLMAdapter(provider="gemini", timeout_sec=25.0, max_retries=2)
+            with patch.object(config_mod, "GEMINI_MODEL", "gemini-2.5-flash-lite"):
+                adapter.create_chat_model(temperature=0.1)
+                self.assertEqual(mock_chat.call_args.kwargs["thinking_budget"], 0)
+                self.assertNotIn("reasoning_effort", mock_chat.call_args.kwargs)
+
+            mock_chat.reset_mock()
+            with patch.object(config_mod, "GEMINI_MODEL", "gemini-3.5-flash-lite"):
+                adapter.create_chat_model(temperature=0.1)
+                self.assertEqual(mock_chat.call_args.kwargs["reasoning_effort"], "minimal")
+                self.assertNotIn("thinking_budget", mock_chat.call_args.kwargs)
 
     def test_vision_manager_delegates_to_unified_adapter(self):
         mock_cam = MagicMock()

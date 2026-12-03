@@ -88,6 +88,22 @@ AMBIGUOUS_PATTERNS = [
     )
 ]
 
+_COMPILED_PROCEDURE_ENTITIES = [
+    (re.compile(pat, re.IGNORECASE), canon_name)
+    for pat, canon_name in SPECIFIC_PROCEDURE_ENTITIES
+]
+_COMPILED_AMBIGUOUS_PATTERNS = [
+    (re.compile(pat, re.IGNORECASE), amb_type, clarification_text, options)
+    for pat, amb_type, clarification_text, options in AMBIGUOUS_PATTERNS
+]
+_RECONSTRUCT_FEE_KEYWORDS = ("tiền", "lệ phí", "phí")
+_RECONSTRUCT_TIME_KEYWORDS = ("bao lâu", "mấy ngày", "thời hạn")
+_RECONSTRUCT_DOCS_KEYWORDS = ("giấy tờ", "hồ sơ", "cần gì")
+_RECONSTRUCT_LOC_KEYWORDS = ("ở đâu", "chỗ nào", "nơi nộp")
+_DEMONSTRATIVE_AMBIG_WORDS = ("cái này", "cái đó", "thủ tục này", "làm này")
+_ACTION_AMBIG_WORDS = ("bao nhiêu", "làm sao", "ở đâu", "thế nào", "cần gì")
+_AMBIG_DEMONSTRATIVE_RE = re.compile(r"\b(cái này|cái đó|thủ tục này|hồ sơ này)\b", re.IGNORECASE)
+
 
 class AmbiguityDetector:
     """Bộ phát hiện mơ hồ và điều phối câu hỏi làm rõ."""
@@ -107,8 +123,8 @@ class AmbiguityDetector:
         if not text:
             return None
         text_lower = text.lower()
-        for pattern, canon_name in SPECIFIC_PROCEDURE_ENTITIES:
-            if re.search(pattern, text_lower):
+        for compiled_pat, canon_name in _COMPILED_PROCEDURE_ENTITIES:
+            if compiled_pat.search(text_lower):
                 return canon_name
         return None
 
@@ -136,8 +152,8 @@ class AmbiguityDetector:
             return AmbiguityResult(is_ambiguous=False)
 
         # 3. Quét các mẫu câu mơ hồ kinh điển
-        for pattern, amb_type, clarification_text, options in AMBIGUOUS_PATTERNS:
-            if re.search(pattern, q_lower):
+        for compiled_pat, amb_type, clarification_text, options in _COMPILED_AMBIGUOUS_PATTERNS:
+            if compiled_pat.search(q_lower):
                 return AmbiguityResult(
                     is_ambiguous=True,
                     ambiguity_type=amb_type,
@@ -149,8 +165,8 @@ class AmbiguityDetector:
         # 4. Kiểm tra các câu hỏi ngắn (<= 6 từ) chứa từ khóa chỉ định mơ hồ
         words = q_lower.split()
         if len(words) <= 6:
-            has_demonstrative = any(w in q_lower for w in ["cái này", "cái đó", "thủ tục này", "làm này"])
-            has_action = any(w in q_lower for w in ["bao nhiêu", "làm sao", "ở đâu", "thế nào", "cần gì"])
+            has_demonstrative = any(w in q_lower for w in _DEMONSTRATIVE_AMBIG_WORDS)
+            has_action = any(w in q_lower for w in _ACTION_AMBIG_WORDS)
             if has_demonstrative and has_action:
                 return AmbiguityResult(
                     is_ambiguous=True,
@@ -297,23 +313,23 @@ class AmbiguityDetector:
         orig_lower = original_raw_query.lower()
         
         # 1. Nếu hỏi về chi phí / lệ phí
-        if any(w in orig_lower for w in ["tiền", "lệ phí", "phí"]):
+        if any(w in orig_lower for w in _RECONSTRUCT_FEE_KEYWORDS):
             return f"Lệ phí làm thủ tục {target_procedure} hết bao nhiêu tiền?"
             
         # 2. Nếu hỏi về thời hạn
-        if any(w in orig_lower for w in ["bao lâu", "mấy ngày", "thời hạn"]):
+        if any(w in orig_lower for w in _RECONSTRUCT_TIME_KEYWORDS):
             return f"Thời hạn giải quyết thủ tục {target_procedure} là bao lâu?"
             
         # 3. Nếu hỏi về hồ sơ / giấy tờ
-        if any(w in orig_lower for w in ["giấy tờ", "hồ sơ", "cần gì"]):
+        if any(w in orig_lower for w in _RECONSTRUCT_DOCS_KEYWORDS):
             return f"Hồ sơ và giấy tờ cần chuẩn bị cho thủ tục {target_procedure} gồm những gì?"
             
         # 4. Nếu hỏi về địa điểm nộp
-        if any(w in orig_lower for w in ["ở đâu", "chỗ nào", "nơi nộp"]):
+        if any(w in orig_lower for w in _RECONSTRUCT_LOC_KEYWORDS):
             return f"Địa điểm nộp hồ sơ thủ tục {target_procedure} ở đâu?"
             
         # 5. Mặc định ghép nối tự nhiên
-        clean_orig = re.sub(r"\b(cái này|cái đó|thủ tục này|hồ sơ này)\b", target_procedure, original_raw_query, flags=re.IGNORECASE)
+        clean_orig = _AMBIG_DEMONSTRATIVE_RE.sub(target_procedure, original_raw_query)
         if target_procedure.lower() not in clean_orig.lower():
             clean_orig = f"{clean_orig} (đối với thủ tục {target_procedure})"
         return clean_orig

@@ -392,6 +392,50 @@ class TestWebSearchAndFallback(unittest.TestCase):
         passed_query = mock_web.call_args[0][0]
         self.assertEqual(passed_query, "Thời tiết hôm nay thế nào?")
 
+    def test_12_honest_abstention_local_response_hits_warm_cache_in_query_stream(self):
+        """12. Kiểm tra câu trả lời từ chối trung thực (source_type='local', found_in_docs=False) vẫn được cache ở Warm-Cache."""
+        from langchain_core.documents import Document
+
+        class FakeVS:
+            def get(self):
+                return {"documents": ["Điều 5. Lệ phí căn cước."], "metadatas": [{"source_file": "thu_tuc_cap_the_can_cuoc.txt"}]}
+
+            def similarity_search_with_relevance_scores(self, query, k=3):
+                return [(Document(page_content="Điều 5. Lệ phí căn cước.", metadata={"source_file": "thu_tuc_cap_the_can_cuoc.txt"}), 0.85)]
+
+        class FakeChain:
+            def __init__(self):
+                self.stream_calls = 0
+
+            def stream(self, inputs):
+                self.stream_calls += 1
+                yield "Hiện tại trong cơ sở dữ liệu nội bộ chưa có quy định cụ thể về vấn đề này. "
+                yield "Quý công dân vui lòng tra cứu thêm tại dichvucong.gov.vn."
+
+        fake_vs = FakeVS()
+        fake_chain = FakeChain()
+        with patch("src.rag.retriever.get_embedding_model"), \
+             patch("src.rag.retriever.Chroma", return_value=fake_vs), \
+             patch("src.rag.retriever.get_llm_model"):
+            rag = AdministrativeRAG(similarity_threshold=0.70)
+        rag.chain = fake_chain
+
+        q8 = "Thông tư 73/2024/TT-BTC quy định gì về lệ phí căn cước?"
+        s1 = rag.query_stream(q8, k=3)
+        "".join(s1["token_stream"]())
+        r1 = s1["finalize"]()
+        self.assertEqual(r1["source_type"], "local")
+        self.assertFalse(r1["found_in_docs"])
+        self.assertEqual(fake_chain.stream_calls, 1)
+
+        s2 = rag.query_stream(q8, k=3)
+        ans2 = "".join(s2["token_stream"]())
+        r2 = s2["finalize"]()
+        self.assertEqual(fake_chain.stream_calls, 1)
+        self.assertEqual(r2["source_type"], "local")
+        self.assertFalse(r2["found_in_docs"])
+        self.assertIn("chưa có quy định cụ thể", ans2)
+
 
 if __name__ == "__main__":
     unittest.main()

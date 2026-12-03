@@ -60,18 +60,32 @@ class UnifiedLLMAdapter:
             )
         raise ValueError(f"Không hỗ trợ LLM_PROVIDER: {self.provider}")
 
-    def create_chat_model(self, temperature: float = 0.1):
-        """Khởi tạo LLM Chat model kèm cơ chế chống treo timeout & retry giới hạn."""
+    def create_chat_model(
+        self,
+        temperature: float = 0.1,
+        max_output_tokens: Optional[int] = 240,
+    ):
+        """Khởi tạo LLM Chat model kèm cơ chế chống treo timeout, giới hạn output & tắt thinking thừa."""
         if self.provider == "gemini":
             from langchain_google_genai import ChatGoogleGenerativeAI
 
-            return ChatGoogleGenerativeAI(
-                model=self.cfg.GEMINI_MODEL,
-                google_api_key=self.resolve_google_api_key(),
-                temperature=temperature,
-                timeout=self.timeout_sec,
-                max_retries=self.max_retries,
-            )
+            model_name = str(self.cfg.GEMINI_MODEL or "")
+            model_lower = model_name.lower()
+            kwargs = {
+                "model": model_name,
+                "google_api_key": self.resolve_google_api_key(),
+                "temperature": temperature,
+                "timeout": self.timeout_sec,
+                "max_retries": self.max_retries,
+            }
+            if max_output_tokens is not None and max_output_tokens > 0:
+                kwargs["max_output_tokens"] = int(max_output_tokens)
+            if "gemini-2.5" in model_lower:
+                kwargs["thinking_budget"] = 0
+            elif "gemini-3" in model_lower:
+                kwargs["reasoning_effort"] = "minimal"
+
+            return ChatGoogleGenerativeAI(**kwargs)
         if self.provider == "openai":
             from langchain_openai import ChatOpenAI
 
@@ -126,6 +140,7 @@ class UnifiedLLMAdapter:
             config=types.GenerateContentConfig(
                 system_instruction=system_instruction,
                 temperature=temperature,
+                max_output_tokens=240,
             ),
         )
         return response.text.strip() if getattr(response, "text", None) else ""

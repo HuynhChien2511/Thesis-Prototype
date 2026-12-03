@@ -133,6 +133,13 @@ class GuardrailManager:
             r"\b(system\s*prompt|jailbreak|developer\s+mode|dan\s+mode|hack\s+(?:máy\s+chủ|hệ\s+thống)|tiết\s+lộ\s+prompt)\b",
         ]
         self._injection_regex = re.compile("|".join(self.injection_patterns), re.IGNORECASE)
+        self._compiled_chitchat_rules = [
+            (re.compile("|".join(patterns), re.IGNORECASE), intent_type, reply)
+            for patterns, intent_type, reply in self.chitchat_rules
+        ]
+        self._repeat_noise_regex = re.compile(r"([^\d\s])\1{4,}")
+        self._laugh_noise_regex = re.compile(r"^(ha|he|hi|ho|kk|uh|um){3,}$")
+        self._trim_punct_regex = re.compile(r"^[?.,!\s]+|[?.,!\s]+$")
 
     def _clean_text(self, text: str) -> str:
         """Chuẩn hóa chuỗi văn bản đầu vào: loại bỏ ký tự lạ và khoảng trắng thừa."""
@@ -140,8 +147,7 @@ class GuardrailManager:
             return ""
         # Chuẩn hóa Unicode NFC và bỏ dấu câu ở đầu/cuối
         norm = unicodedata.normalize("NFC", text)
-        cleaned = re.sub(r"^[?.,!\s]+|[?.,!\s]+$", "", norm.strip())
-        return cleaned
+        return self._trim_punct_regex.sub("", norm.strip())
 
     def evaluate(self, question: str) -> Dict[str, Any]:
         """
@@ -177,7 +183,7 @@ class GuardrailManager:
             }
 
         # 1.2 Từ lặp ký tự chữ vô nghĩa (ví dụ: aaaaa, hahahaha, kkkkkk, uhmmm; không chặn số tiền 100000)
-        if re.search(r"([^\d\s])\1{4,}", q_lower) or re.match(r"^(ha|he|hi|ho|kk|uh|um){3,}$", q_lower):
+        if self._repeat_noise_regex.search(q_lower) or self._laugh_noise_regex.match(q_lower):
             latency_ms = round((time.time() - t0) * 1000, 2)
             return {
                 "handled": True,
@@ -232,17 +238,16 @@ class GuardrailManager:
         # =========================================================================
         # TIER 2: Persona Chit-chat & Small Talk (Xã giao công sở)
         # =========================================================================
-        for patterns, intent_type, reply in self.chitchat_rules:
-            for pat in patterns:
-                if re.search(pat, q_lower):
-                    latency_ms = round((time.time() - t0) * 1000, 2)
-                    return {
-                        "handled": True,
-                        "action": "chitchat",
-                        "answer": reply,
-                        "reason": f"Tán gẫu xã giao theo kịch bản ({intent_type})",
-                        "latency_ms": latency_ms
-                    }
+        for compiled_pat, intent_type, reply in self._compiled_chitchat_rules:
+            if compiled_pat.search(q_lower):
+                latency_ms = round((time.time() - t0) * 1000, 2)
+                return {
+                    "handled": True,
+                    "action": "chitchat",
+                    "answer": reply,
+                    "reason": f"Tán gẫu xã giao theo kịch bản ({intent_type})",
+                    "latency_ms": latency_ms
+                }
 
         # =========================================================================
         # TIER 3: Phân loại & Chặn yêu cầu Lạc đề hoàn toàn (Out-of-Scope Deflection)
