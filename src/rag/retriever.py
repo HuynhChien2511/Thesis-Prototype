@@ -707,7 +707,9 @@ class AdministrativeRAG:
                     ).lower()
                     if "2.5" in sig and hasattr(llm, "thinking_budget"):
                         llm.thinking_budget = 0
-                    elif ("3." in sig or "gemini 3" in sig) and hasattr(llm, "reasoning_effort"):
+                    elif hasattr(llm, "reasoning_effort") and (
+                        "3." in sig or "gemini 3" in sig or "latest" in sig
+                    ):
                         llm.reasoning_effort = "minimal"
                     self._llm_thinking_configured = True
         except Exception:
@@ -952,8 +954,25 @@ class AdministrativeRAG:
         generation_latency = time.time() - t1
         total_latency = time.time() - start_total
 
-        # Đính kèm Hộp Cảnh báo (Disclaimer Box) chỉ khi là câu hỏi thủ tục pháp lý
-        if is_admin:
+        raw_stripped = raw_web_answer.strip()
+        raw_lower = raw_stripped.lower()
+        non_answer_cues = (
+            "chưa nhận diện rõ",
+            "không nhận diện rõ",
+            "không rõ nội dung",
+            "cung cấp cụ thể tên thủ tục",
+            "cung cấp thêm thông tin",
+            "không tìm thấy thông tin",
+            "chưa tìm thấy thông tin",
+            "không có thông tin rõ ràng",
+            "vui lòng nói rõ",
+            "vui lòng hỏi lại",
+            "gặp sự cố khi xử lý lời đáp",
+        )
+        is_unanswered_clarification = any(cue in raw_lower for cue in non_answer_cues)
+
+        # Đính kèm Hộp Cảnh báo (Disclaimer Box) chỉ khi là câu hỏi thủ tục pháp lý VÀ thực sự tìm được nội dung
+        if is_admin and not is_unanswered_clarification:
             warning_header = (
                 "⚠️ CẢNH BÁO TRA CỨU INTERNET:\n"
                 "Thông tin dưới đây được tra cứu từ Internet (chưa có trong CSDL nội bộ đã thẩm định của cơ quan). "
@@ -964,8 +983,24 @@ class AdministrativeRAG:
             warning_header = ""
             warning_issued = False
 
+        if is_unanswered_clarification:
+            return {
+                "question": question,
+                "answer": raw_stripped,
+                "sources": [],
+                "found_in_docs": False,
+                "source_type": "clarification",
+                "warning_issued": False,
+                "latency": {
+                    "retrieval_sec": round(retrieval_latency, 2),
+                    "web_search_sec": search_res.get("latency_sec", 0.0),
+                    "generation_sec": round(generation_latency, 2),
+                    "total_sec": round(total_latency, 2)
+                }
+            }
+
         sources_footer = "\n\n📚 NGUỒN TRA CỨU INTERNET:\n" + "\n".join([f"- {url}" for url in search_res.get("sources", [])])
-        formatted_answer = warning_header + raw_web_answer.strip() + sources_footer
+        formatted_answer = warning_header + raw_stripped + sources_footer
 
         return {
             "question": question,

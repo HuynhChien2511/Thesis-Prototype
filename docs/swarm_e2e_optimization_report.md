@@ -165,4 +165,31 @@ Sau đánh giá [`2fa8eb2`](file:///d:/Thesis/prototype/docs/benchmark_e2e_swarm
 - Bổ sung [`thu_tuc_dang_ky_ho_kinh_doanh.txt`](file:///d:/Thesis/prototype/data/thu_tuc_dang_ky_ho_kinh_doanh.txt) (Nghị định `01/2021/NĐ-CP`, Thông tư `02/2023/TT-BKHĐT`) và [`thu_tuc_cap_lai_the_bao_hiem_y_te.txt`](file:///d:/Thesis/prototype/data/thu_tuc_cap_lai_the_bao_hiem_y_te.txt) (Luật BHYT, Nghị định `146/2018/NĐ-CP`).
 - Rebuild `vector_db/` qua `python -m src.rag.ingest`: nạp thành công **12/12 tài liệu** $\to$ **55 chunks** Cosine.
 - **Kiểm chứng Live trên 12 thủ tục:** `_LocalFastIndex` tự phát hiện đủ `12` thủ tục, gỡ đúng `ho kinh doanh` & `bao hiem` khỏi `active_ood_guard_re` trong khi vẫn chặn `dang ky xe` & `thoi tiet`; `AmbiguityDetector` trích xuất động `'Đăng ký thành lập hộ kinh doanh'` và `'Cấp lại, cấp đổi thẻ bảo hiểm y tế (BHYT)'`; RAG truy vấn live đúng nguồn cho **Hộ kinh doanh** (`2.07s`) và **Thẻ BHYT** (`1.23s`, `retrieval_sec=0.0`); ROS NLU không kích hoạt điều hướng nhầm.
-- **Kết quả kiểm thử tự động mới nhất sau đợt mở rộng (24 suites):** **`225/225` ca kiểm thử** (`212` offline trong sandbox [`OK (expected failures=1)` trong `15.456s`] + `13` ROS 2 bridge runtime ngoài sandbox [`OK` trong `2.894s`] $\to$ **`224` PASS, `1` expected failure, `0` lỗi/fail**).
+- **Kết quả kiểm thử tự động tại mốc `182e731` (24 suites):** **`225/225` ca kiểm thử** (`212` offline + `13` ROS 2 runtime).
+
+---
+
+## 7. Đánh Giá Tổng Kết Chạy Thử Toàn Hệ Thống (`05/12/2026`): Điểm Đạt Được & Điểm Còn Thiếu Sót
+
+Sau khi chạy thử khép kín 4 terminal (Gazebo + Nav2 + ROS 2 Bridge + AI Microphone/TTS) và sửa các lỗi phát sinh từ log thực tế, dưới đây là đánh giá trung thực hai mặt của bản hợp nhất vào `main`:
+
+### 7.1. Các cải tiến thực nghiệm phát sinh từ test thực tế (`05/12/2026`)
+- **Chuyển `GEMINI_MODEL=gemini-3.1-flash-lite` (`.env`, `.env.example`, `src/config.py`) + cập nhật [`src/llm_adapter.py`](file:///d:/Thesis/prototype/src/llm_adapter.py):** Kết quả đo trực tiếp ngày `05/12` cho thấy `gemini-2.5-flash-lite` đã bị Google API ngưng (`404 NOT_FOUND`), còn alias `gemini-flash-lite-latest` trỏ sang `gemini-3.5-flash-lite` có TTFT `5.0–10.4s` (ngay cả với `thinking_level=minimal`). Chuyển sang `gemini-3.1-flash-lite` (`reasoning_effort="minimal"`) hạ thời gian phản hồi lượt 1 từ `~7.79s` xuống **`1.69s`** (`Pipeline=1.69s` trên câu mẫu `[4]`; `1.42–2.18s` trên các câu thủ tục khác).
+- **Chặn gắn nhầm cảnh báo Internet khi không hiểu câu hỏi ([`src/rag/retriever.py`](file:///d:/Thesis/prototype/src/rag/retriever.py), [`src/audio/text_normalizer.py`](file:///d:/Thesis/prototype/src/audio/text_normalizer.py)):** Khi Web Fallback chỉ trả lời hỏi lại (*"chưa nhận diện rõ nội dung..."*), bỏ hẳn hộp `⚠️ CẢNH BÁO TRA CỨU INTERNET` & nguồn URL; đồng thời sửa regex đọc loa tránh sót vế *"Quý công dân vui lòng đối chiếu lại..."*.
+- **Minh bạch nhãn log TTFA ([`src/pipeline.py`](file:///d:/Thesis/prototype/src/pipeline.py)):** Đổi `TTS=...` thành `LLM+TTS_S1=...` vì bộ đếm `speak_from_token_stream()` bao gồm cả thời gian chờ LLM stream câu 1.
+- **Tối ưu thu âm mic thật:** Phát hiện `Audio enhancements: Device Default Effects` trên Realtek làm dải âm cao `2500–7500 Hz` giảm còn `3.0%`; sau khi tắt (`Off`) kết hợp `medium` / `beam=2` trong `.env`, STT nhận diện rõ ràng trở lại.
+
+### 7.2. Những điểm tối ưu đã đạt kết quả tốt
+1. **Xử lý cục bộ xuống mức mili-giây / dưới nửa giây:** Truy xuất Fast-Path nội bộ (`_LocalFastIndex`) đạt **`0.001s`** (`~1 ms` so với `408 ms` Dense Embedding ban đầu); Piper ONNX tổng hợp câu 1 chỉ mất **`0.29–0.42s`** lúc máy rảnh; các câu lặp lại trúng `_response_cache` hoặc Guardrail/Ambiguity phản hồi **`< 0.5s`**.
+2. **Độ trễ E2E trên benchmark chuẩn giảm sâu & không mất độ chính xác:** Cold TTFA giảm **`-47.4%`**, Warm TTFA giảm **`-66.0%`**, Cold-Start giảm **`-41.3%`**, đạt **`11/11 PASS` Accuracy Gate**.
+3. **Mở rộng tri thức linh hoạt (Auto-Discovery `N` thủ tục):** Đã loại bỏ danh sách hard-code `10` thủ tục; việc nạp thêm văn bản mới (đã kiểm chứng trên `12` thủ tục / `55` chunks) tự động cập nhật Fast-Path, OOD guard, Bộ lọc Mơ hồ và Ghim ngữ cảnh đa lượt.
+4. **Độ phủ kiểm thử & an toàn cầu nối ROS 2 Batch 1:** Bảo vệ bởi **`226/226` ca kiểm thử** (`24 suites`: `225 PASS`, `1` `@unittest.expectedFailure` kiến trúc có chủ đích), bổ sung `ROS_BRIDGE_TOKEN`, single-active `ros2`, và chống bắt nhầm lệnh điều hướng.
+
+### 7.3. Những điểm còn thiếu sót & giới hạn khách quan cần lưu ý
+1. **Phụ thuộc độ trễ máy chủ Cloud LLM (~`1.7–2.8s` lượt mới):** Với `gemini-3.1-flash-lite` (`thinking_level=minimal`), phần lớn thời gian chờ khi hỏi câu mới chưa từng cache vẫn nằm ở phía **máy chủ Google API (`llm_tok0`: `1.66–2.80s`)**, nằm ngoài tầm kiểm soát của tối ưu cục bộ.
+2. **Tranh chấp CPU khi chạy dồn toàn bộ trên 1 laptop (~`4–5s` thực tế):** Khi bật đồng thời Gazebo + Nav2 + RViz2 (WSL 2) + Camera YOLOv8n (`CPU`) + Whisper `medium` (`CUDA`) + Piper ONNX (`CPU`), chia sẻ CPU làm độ trễ thực tế câu 1 tăng từ `~2.5–3.2s` (đo lẻ) lên **`~4–5s`**.
+3. **Độ nhạy mic thật với Whisper `small` và phụ thuộc cấu hình OS:** Whisper `small` chỉ đạt `0% CER` trên âm thanh sạch; ngoài thực tế với mic tai nghe có tạp âm/DSP Windows, `small` dễ sai hơn `medium` (khuyến nghị đặt `WHISPER_MODEL=medium` trong `.env` khi demo mic thật và tắt `Audio enhancements -> Off` trong Windows Sound Settings).
+4. **Backlog ROS 2 Đợt 2 & Chế độ Offline 100% ([`POST_DEMO_BUG_BACKLOG.md`](file:///d:/Thesis/prototype/docs/POST_DEMO_BUG_BACKLOG.md)):**
+   - Các điểm kỹ thuật trên [`ros2_bridge_node.py`](file:///d:/Thesis/prototype/src/ros/ros2_bridge_node.py) (`/estop_lock` QoS `TRANSIENT_LOCAL`, bỏ quét DDS graph `100 Hz`, race condition Goal A/B, thread-safety `rclpy`) vẫn thuộc **Đợt 2** cần tinh chỉnh & kiểm chứng trực tiếp sâu trên WSL 2 / phần cứng thật.
+   - Kịch bản **Offline 100% không Internet** (tự tách thư mục `vector_db` `3072`-dim Gemini vs `1024`-dim Ollama `bge-m3`, fallback VLM cục bộ cho VQA) hiện chưa triển khai.
+   - Còn giữ `1` `@unittest.expectedFailure` trong [`test_negative_and_stress.py`](file:///d:/Thesis/prototype/tests/test_negative_and_stress.py) phản ánh giới hạn tracker thuần IoU khi mất dữ liệu `/odom`.

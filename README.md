@@ -1,7 +1,7 @@
 # 🤖 AI Voice-Interactive Assistant for Vietnamese Public Administrative Services
 ## Nguyên Mẫu Robot AI Tư Vấn Dịch Vụ Hành Chính Công Tương Tác Đa Phương Thức & Giọng Nói 2 Chiều
 
-[![Tests](https://img.shields.io/badge/Unit%20Tests-225%2F225%20(224%20Pass%2C%201%20Expected%20Failure)-success?style=for-the-badge&logo=python)](tests/)
+[![Tests](https://img.shields.io/badge/Unit%20Tests-226%2F226%20(225%20Pass%2C%201%20Expected%20Failure)-success?style=for-the-badge&logo=python)](tests/)
 [![Python](https://img.shields.io/badge/Python-3.11-blue?style=for-the-badge&logo=python)](requirements.txt)
 [![CUDA](https://img.shields.io/badge/CUDA-12.0%20RTX%203050-76B900?style=for-the-badge&logo=nvidia)](src/config.py)
 [![ROS 2](https://img.shields.io/badge/ROS%202-Lyrical%20%2F%20Nav2%20%2F%20SLAM%20%2F%20twist__mux-22314E?style=for-the-badge&logo=ros)](ros2_config/README.md)
@@ -24,7 +24,7 @@
 4. [Yêu Cầu Hệ Thống & Cài Đặt](#-yêu-cầu-hệ-thống--cài-đặt)
 5. [Cấu Hình Biến Môi Trường (.env)](#-cấu-hình-biến-môi-trường-env)
 6. [Hướng Dẫn Vận Hành Hệ Thống](#-hướng-dẫn-vận-hành-hệ-thống)
-7. [Bộ Kiểm Thử Tự Động Toàn Diện (225 Tests - 24 Suites)](#-bộ-kiểm-thử-tự-động-toàn-diện-225-tests---24-suites)
+7. [Bộ Kiểm Thử Tự Động Toàn Diện (226 Tests - 24 Suites)](#-bộ-kiểm-thử-tự-động-toàn-diện-226-tests---24-suites)
 8. [Kết Quả Đánh Giá Thực Nghiệm & Đo Đạc (Week 4 & Week 5 Benchmarks)](#-kết-quả-đánh-giá-thực-nghiệm--đo-đạc-week-4--week-5-benchmarks)
 9. [Lộ Trình Phát Triển (Master Roadmap)](#-lộ-trình-phát-triển-master-roadmap)
 10. [Danh Mục Tài Liệu Kỹ Thuật Đi Kèm](#-danh-mục-tài-liệu-kỹ-thuật-đi-kèm)
@@ -406,20 +406,20 @@ source /opt/ros/lyrical/setup.bash && [ -f ~/ros2_ws/install/setup.bash ] && sou
 
 ---
 
-## 📊 Bộ Kiểm Thử Tự Động Toàn Diện (225 Tests - 24 Suites)
+## 📊 Bộ Kiểm Thử Tự Động Toàn Diện (226 Tests - 24 Suites)
 
-Toàn bộ hệ thống được bảo vệ bởi **225 bài kiểm thử tự động** (`224 pass + 1 expected failure`), chuẩn hóa hoàn toàn trên thư viện chuẩn `unittest` của Python, không yêu cầu cài đặt thêm công cụ kiểm thử bên ngoài:
+Toàn bộ hệ thống được bảo vệ bởi **226 bài kiểm thử tự động** (`225 pass + 1 expected failure`), chuẩn hóa hoàn toàn trên thư viện chuẩn `unittest` của Python, không yêu cầu cài đặt thêm công cụ kiểm thử bên ngoài:
 
 ```powershell
-# Chạy toàn bộ 225 bài kiểm thử (24 suites)
+# Chạy toàn bộ 226 bài kiểm thử (24 suites)
 python -m unittest discover -s tests -v
 ```
 
-**Kết quả thực thi kiểm chuẩn mới nhất (24 suites):** **225/225 (`224 PASS`, `1 expected failure`)** *(23 suite offline trong sandbox [212 tests trong `15.456s`] + `test_ros2_bridge_runtime` ngoài sandbox [13 tests trong `2.894s`])*.
+**Kết quả thực thi kiểm chuẩn mới nhất (24 suites):** **226/226 (`225 PASS`, `1 expected failure`)** *(23 suite offline trong sandbox [213 tests] + `test_ros2_bridge_runtime` ngoài sandbox [13 tests])*.
 
 | STT | Tên Bộ Kiểm Thử (`tests/`) | Số test | Phạm vi & Trách nhiệm kiểm thử | Kết quả |
 | :---: | :--- | :---: | :--- | :---: |
-| 1 | `test_text_normalizer.py` | 8 | Tẩy Markdown, link Markdown, bảo toàn số tiền (`50.000 VNĐ`), ngày tháng, `"v.v."` | ✅ PASS |
+| 1 | `test_text_normalizer.py` | 8 | Tẩy Markdown, hộp cảnh báo Internet đầy đủ, bảo toàn số tiền (`50.000 VNĐ`), ngày tháng, `"v.v."` | ✅ PASS |
 | 2 | `test_tracker_mot.py` | 10 | Tính IoU (`1/3`), TTL chào hỏi, ẩn ghost track `missing_frames > 2`, giữ biên bbox | ✅ PASS |
 | 3 | `test_guardrail.py` | 8 | Lọc rác âm thanh, chửi thề (không chặn `"đc"`/`"100000"`), tán gẫu, lạc đề, Prompt Injection | ✅ PASS |
 | 4 | `test_pipeline_guardrail.py` | 5 | Tích hợp Guardrail vào Pipeline (cô lập `vector_db`/`.env`), bypass RAG tiết kiệm token | ✅ PASS |
@@ -439,7 +439,7 @@ python -m unittest discover -s tests -v
 | 18 | `test_ros2_bridge_runtime.py` | 13 | E2E WS `<50ms`, Token Auth `401`, Single-`ros2`, WS fragmentation/cap, NLU guards thủ tục mở rộng | ✅ PASS |
 | 19 | `test_benchmark_week5_report.py` | 4 | Toán học thống kê mô tả, tương quan `request_id`, `map_xy` & báo cáo Tuần 5 | ✅ PASS |
 | 20 | `test_ros2_bridge_node.py` | 7 | Node ROS 2: E-Stop 100Hz, `twist_mux` + `/estop_lock`, hủy goal, cô lập `goal_id`, `server_is_ready()` | ✅ PASS |
-| 21 | `test_web_search_rag.py` | 11 | `TavilyWebSearch`, `BM25Lite`/Anaphora/Web Fallback hardening, RAG 3-tier Cache & `warm_up()` | ✅ PASS |
+| 21 | `test_web_search_rag.py` | 12 | `TavilyWebSearch`, `BM25Lite`/Anaphora/bỏ cảnh báo Internet khi hỏi lại, RAG 3-tier Cache & `warm_up()` | ✅ PASS |
 | 22 | `test_pipeline_and_vision_modules.py` | 10 | Chọn làm rõ `"1"`, VQA/ROS/`cleanup`, `detector`, HUD `None`-safe, `camera`, `ws_client`, SLAM `0.19`/`-inf` | ✅ PASS |
 | 23 | `test_startup_resilience.py` | 10 | Chống fatal khi khởi động mic/STT/YOLO/Vision/ROS/SQLite/HUD & cleanup `boot_pool` | ✅ PASS |
 | 24 | `test_sprint6_enhancements.py` | 28 | `UnifiedLLMAdapter`, SQLite WAL, Proactive DST, Barge-in `<50ms`, Audit Fixes & Optimization Suite | ✅ PASS |
@@ -516,14 +516,14 @@ Benchmark trên 20 câu văn chứa số tiền (`50.000 VNĐ`), tỷ giá (`25.
 | **Sprint 5 (Tuần 5)** | Cầu nối IPC Windows $\leftrightarrow$ ROS 2 WSL 2, SLAM tự hành (`office_slam_map.yaml`), Nav2 Voice Feedback 4 mốc, **`twist_mux`** + `/estop_lock`, **Stateful Circuit Breaker** + **Token-to-Speech**, chuyển `.env` sang `TTS_ENGINE=local`, **Wave 1–4** & hiệu chuẩn ChromaDB Cosine `0.70` (`47` chunks). | ✅ **Hoàn thành 100%** | **`30/30` E-Stop** (`nav2_interrupt 10/10`), **`8/8` Nav2 E2E** (`Voice Feedback 0.36 s`), **`6/6` Edge Cases**, **`156/156` Unit Tests** (`22 suites`), `live-piper` TTFA `0.18 s` |
 | **Sprint 6 (Tuần 6)** | Giải quyết 3 điểm nghẽn (**Full-Duplex Barge-in `<50ms`**, **Unified LLM Adapter SDK**, **SQLite Persistent Sessions**), **Proactive DST (0 ms)**, Vá kiểm toán & Tối ưu (**Piper Pre-warm**, **HUD Vector Cache**, **Hybrid BM25+Cosine**, **Kalman 2D**, **Idle Throttle**). | ✅ **Hoàn thành (Tag `v1.2-pre-hardware`)** | **`195/195` Unit Tests** (`24 suites`: `194 PASS`, `1 expectedFailure`) |
 | **Phase B Đợt 1 (`optimize`)** | Gọn câu RAG (`2.25` câu), gia cố `BM25Lite`/Web Fallback, đo đạc toàn hệ thống & tối ưu Laptop, gia cố ROS 2 Bridge (`ROS_BRIDGE_TOKEN`, Single-Active `ros2`, WS fragmentation/cap, NLU guards). | ✅ **Hoàn thành (Tag `v1.3-stable-baseline`)** | **`206/206` Unit Tests** (`24 suites`) + [Báo cáo Đo đạc](docs/system_baseline_benchmark_report.md) |
-| **Swarm E2E + Mở rộng N Thủ tục (`perf/swarm-e2e-opt`)** | Whisper `small`/`beam=3` + đệm `<2s`, `_LocalFastIndex` Auto-Discovery + `active_ood_guard_re`, tách mệnh đề Piper WAV in-RAM; mở rộng KB `10 -> 12` thủ tục thật (`55` chunks). | 🔄 **Đang thử nghiệm (Nhánh `perf/swarm-e2e-opt`)** | **Cold TTFA `1.35s` (`-47.4%`)**, **Warm TTFA `0.39s` (`-66.0%`)**, **`11/11` Accuracy Gate**, **`225/225` Unit Tests** + [Báo cáo Swarm](docs/swarm_e2e_optimization_report.md) |
+| **Swarm E2E + Mở rộng N Thủ tục (`main` — `05/12/2026`)** | Whisper `small`/`medium` & đệm `<2s`, `_LocalFastIndex` Auto-Discovery + `active_ood_guard_re`, Piper WAV in-RAM, chuyển `gemini-3.1-flash-lite` (giảm Cold Turn-1 `7.79s -> 1.69s`), mở rộng KB `10 -> 12` thủ tục thật (`55` chunks), đồng thời ghi nhận giới hạn Cloud TTFT/tải CPU khi chạy 4 terminal & backlog ROS 2 Đợt 2. | ✅ **Đã hợp nhất `main`** | **Cold TTFA `1.35s` (`-47.4%`)**, **Warm TTFA `0.39s` (`-66.0%`)**, **`11/11` Accuracy Gate**, **`226/226` Unit Tests** + [Báo cáo Swarm](docs/swarm_e2e_optimization_report.md) |
 
 ---
 
 ## 📚 Danh Mục Tài Liệu Kỹ Thuật Đi Kèm
 
 Toàn bộ báo cáo và tài liệu kỹ thuật trong kho mã nguồn được lưu trữ tại [docs/](docs/) và [ros2_config/README.md](ros2_config/README.md):
-1. [Báo Cáo Tối Ưu Độ Trễ Toàn Trình Bằng Swarm & Auto-Discovery N Thủ Tục (`perf/swarm-e2e-opt`)](docs/swarm_e2e_optimization_report.md)
+1. [Báo Cáo Tối Ưu Độ Trễ Toàn Trình Bằng Swarm, Auto-Discovery N Thủ Tục & Tổng Kết Đạt Được / Thiếu Sót](docs/swarm_e2e_optimization_report.md)
 2. [Báo Cáo Kết Quả Benchmark Swarm E2E (`benchmark_e2e_swarm_optimized`)](docs/benchmark_e2e_swarm_optimized.md)
 3. [Báo Cáo Đo Đạc Hiệu Năng Toàn Hệ Thống & Tối Ưu Laptop (Phase B)](docs/system_baseline_benchmark_report.md)
 4. [Đặc Tả Giao Tiếp Tích Hợp Hệ Thống Robot ROS 2 (Đã đồng bộ)](docs/robot_ros2_system_integration_spec.md)

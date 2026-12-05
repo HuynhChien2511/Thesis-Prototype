@@ -4,7 +4,7 @@
 > **Tên đề tài tiếng Anh:** *Design and Implementation of an Autonomous Mobile AI Assistant Robot Using ROS 2, SLAM, and Large Language Models*  
 > **Sinh viên thực hiện:** Huỳnh Văn Quang Chiến  
 > **Giảng viên hướng dẫn:** TS. Lê Thanh Lành  
-> **Cập nhật lần cuối:** 03/12/2026 (Nhánh `perf/swarm-e2e-opt` tách từ `optimize` — Sprint 6 + Phase B + **Tối ưu E2E bằng Swarm & Auto-Discovery N thủ tục**: Faster-Whisper `small`/`beam=3`, `_LocalFastIndex` Auto-Discovery + `active_ood_guard_re`, tách mệnh đề câu 1 Piper WAV in-RAM, **12 thủ tục / 55 chunks** & **`225/225` Unit Tests [24 suites]**)  
+> **Cập nhật lần cuối:** 05/12/2026 (Đã hợp nhất nhánh `main` — Sprint 6 + Phase B + **Tối ưu E2E Swarm & Auto-Discovery N thủ tục**: `gemini-3.1-flash-lite` (`Cold Turn-1 1.69s`), Faster-Whisper `small`/`medium`, `_LocalFastIndex` Auto-Discovery + `active_ood_guard_re`, Piper WAV in-RAM, **12 thủ tục / 55 chunks**, **`226/226` Unit Tests [24 suites]** & ghi nhận rõ giới hạn Cloud TTFT/tải CPU/ROS 2 Đợt 2)  
 
 ---
 
@@ -312,12 +312,14 @@ Dựa trên hiện trạng kỹ thuật tính tới Ngày 3 Tuần 5 (`18/11/202
 
 ---
 
-### 6.4. Giai đoạn 4 (Nhánh `perf/swarm-e2e-opt`): Tối Ưu E2E Swarm & Auto-Discovery N Thủ Tục (`03/12/2026`)
+### 6.4. Giai đoạn 4 (Đã hợp nhất `main` — `03–05/12/2026`): Tối Ưu E2E Swarm, Auto-Discovery N Thủ Tục & Tổng Kết Đánh Giá
 1. **[ĐÃ HOÀN THÀNH] Tối ưu độ trễ E2E (`swarm_e2e_optimization_report.md` — `11/11 PASS` Accuracy Gate):**
-   - **Audio/STT (`stt.py`, `recorder.py`):** Whisper `small` CUDA FP16 (`beam_size=3`, `temperature=(0.0, 0.2)`), `_decode_audio_input()` WAV fast path, đệm biên `< 2.0s` tối thiểu `1.35s` (cứu `cmd_phong_mot_cua.wav` `0.77s`), giảm VAD `50ms`; STT All Fixtures `616.0 -> 239.9 ms P50` (`-61.1%`), Core-6 CER `0.0%`.
-   - **RAG/LLM (`retriever.py`, `llm_adapter.py`):** `_LocalFastIndex` + `BM25Lite` RRF hạ Cold Retrieval `408.6 -> 0.60 ms P50` (`-99.9%`), cache cả phản hồi từ chối ngoại miền, rút gọn prompt + `max_output_tokens=240` + `thinking_budget=0`, bù đồng âm ASR tiếng Việt (`tam chu` $\sim$ `tam tru`).
-   - **Pipeline/TTS (`local_tts.py`, `tts.py`, `pipeline.py`):** Cache `shutil.which("piper")`, sinh WAV bytes in-RAM, cache `_wav_cache` 128 mục, tách mệnh đề câu 1 `first_clause_min_chars=40`, đi thẳng `local_engine.synthesize()`, E2E Cold-Miss TTFA **`2,562.6 -> 1,348.4 ms` (`-47.4%`)**, E2E Warm TTFA **`1,141.8 -> 388.6 ms` (`-66.0%`)**, Cold-Start **`4,224.1 -> 2,481.3 ms` (`-41.3%`)**.
+   - **Audio/STT (`stt.py`, `recorder.py`):** Tối ưu Whisper `small` CUDA FP16 (`_decode_audio_input()`, đệm biên `< 2.0s` tối thiểu `1.35s` cứu `0.77s`, VAD `50ms`), STT All Fixtures `616.0 -> 239.9 ms P50` (`-61.1%`), Core-6 CER `0.0%`; cấu hình khuyến nghị `.env` cho mic thật là `medium` + tắt `Audio enhancements -> Off` trên Windows Sound để tránh suy hao dải `2500–7500 Hz`.
+   - **RAG/LLM (`retriever.py`, `llm_adapter.py`, `config.py`):** `_LocalFastIndex` + `BM25Lite` RRF hạ Cold Retrieval `408.6 -> 0.60 ms P50` (`-99.9%`), cache phản hồi từ chối ngoại miền, chuyển mặc định sang **`gemini-3.1-flash-lite`** (`reasoning_effort="minimal"` — khắc phục `gemini-flash-lite-latest` trỏ sang `3.5` chậm `5–10s`), bỏ gắn nhầm `⚠️ CẢNH BÁO TRA CỨU INTERNET` khi Web Fallback hỏi lại, và sửa regex đọc loa hộp cảnh báo.
+   - **Pipeline/TTS (`local_tts.py`, `tts.py`, `pipeline.py`):** Cache `shutil.which("piper")`, sinh WAV bytes in-RAM, cache `_wav_cache` 128 mục, tách mệnh đề câu 1 `first_clause_min_chars=40`, minh bạch nhãn log `LLM+TTS_S1=...`, E2E Cold-Miss TTFA **`2,562.6 -> 1,348.4 ms` (`-47.4%`)**, E2E Warm TTFA **`1,141.8 -> 388.6 ms` (`-66.0%`)**, Cold-Start **`4,224.1 -> 2,481.3 ms` (`-41.3%`)**.
 2. **[ĐÃ HOÀN THÀNH] Auto-Discovery không giới hạn số thủ tục & Mở rộng Kho Tri thức (`10 -> 12` thủ tục / `55` chunks):**
    - Gỡ bỏ danh sách hard-code 10 thủ tục tại `_LocalFastIndex` + `active_ood_guard_re` (`retriever.py`), `AmbiguityDetector` Layer 1/2 (`register_procedures_from_docs()` + `_format_doc_procedure_title()`), `SessionSlots.pin_procedure_if_empty()` + `_canonical_procedure_group()` (`dialogue_manager.py` + `pipeline.py`), và bộ lọc NLU ROS 2 (`bridge_client.py`).
-   - Nạp thêm **2 thủ tục hành chính thật** (`thu_tuc_dang_ky_ho_kinh_doanh.txt`, `thu_tuc_cap_lai_the_bao_hiem_y_te.txt`), rebuild ChromaDB đạt **55 chunks**, kiểm chứng live E2E & **225/225 Unit Tests (`24 suites`: `212` offline + `13` ROS 2 runtime; `224 PASS`, `1 expected failure`)**.
-3. **Tiếp theo:** Kiểm thử giọng nói trực tiếp trên nhánh `perf/swarm-e2e-opt` và kiểm thử Đợt 2 `ros2_bridge_node.py` trên WSL 2 + Gazebo/`twist_mux` trước khi merge vào `optimize`/`main`.
+   - Nạp thêm **2 thủ tục hành chính thật** (`thu_tuc_dang_ky_ho_kinh_doanh.txt`, `thu_tuc_cap_lai_the_bao_hiem_y_te.txt`), rebuild ChromaDB đạt **55 chunks**, và bảo vệ bởi **`226/226` Unit Tests (`24 suites`: `213` offline + `13` ROS 2 runtime; `225 PASS`, `1 expected failure`)**.
+3. **Điểm còn thiếu sót & Giới hạn thực tế đã ghi nhận (`swarm_e2e_optimization_report.md` Mục 7):**
+   - Chờ Cloud LLM (`gemini-3.1-flash-lite` server TTFT `~1.7–2.8s`) và chia sẻ CPU khi chạy đồng thời 4 terminal Gazebo + Nav2 + YOLOv8n (`CPU`) + Piper ONNX (`CPU`) làm lượt hỏi mới có thể lên `~4–5s`.
+   - Còn tồn đọng **Đợt 2 ROS 2** (`ros2_bridge_node.py`: `/estop_lock` `TRANSIENT_LOCAL`, bỏ quét DDS 100 Hz, race condition Goal A/B) khi test sâu trên WSL 2/phần cứng thật, kịch bản Offline 100% (`bge-m3` `1024`-dim / VLM cục bộ), và `1` `@unittest.expectedFailure` pure IoU khi mất `/odom`.

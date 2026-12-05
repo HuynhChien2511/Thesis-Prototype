@@ -82,7 +82,7 @@ class UnifiedLLMAdapter:
                 kwargs["max_output_tokens"] = int(max_output_tokens)
             if "gemini-2.5" in model_lower:
                 kwargs["thinking_budget"] = 0
-            elif "gemini-3" in model_lower:
+            elif "gemini-3" in model_lower or "latest" in model_lower:
                 kwargs["reasoning_effort"] = "minimal"
 
             return ChatGoogleGenerativeAI(**kwargs)

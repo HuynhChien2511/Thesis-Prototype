@@ -928,7 +928,7 @@ class VoiceAgentPipeline:
                                 self.telemetry["status"] = "SPEAKING"
                                 self.telemetry["ttfa_sec"] = first_audio_wall_sec
                                 print(
-                                    f"[*] ⚡ Token-to-Speech TTFA: TTS={ttfa}s | Pipeline={first_audio_wall_sec}s"
+                                    f"[*] ⚡ Token-to-Speech TTFA: LLM+TTS_S1={ttfa}s | Pipeline={first_audio_wall_sec}s"
                                 )
 
                             stream_res = self._speak_with_barge_in(

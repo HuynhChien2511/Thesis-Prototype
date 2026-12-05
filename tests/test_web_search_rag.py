@@ -436,6 +436,40 @@ class TestWebSearchAndFallback(unittest.TestCase):
         self.assertFalse(r2["found_in_docs"])
         self.assertIn("chưa có quy định cụ thể", ans2)
 
+    def test_13_web_search_unanswered_clarification_skips_internet_warning(self):
+        """13. Khi tầng Web Fallback chỉ hỏi lại vì không rõ nội dung, không được gắn cảnh báo tra cứu Internet."""
+        with patch("src.rag.retriever.get_embedding_model"), \
+             patch("src.rag.retriever.Chroma"), \
+             patch("src.rag.retriever.get_llm_model"):
+            rag = AdministrativeRAG(similarity_threshold=0.70)
+
+        class ClarificationChain:
+            def invoke(self, inputs):
+                return (
+                    "Dạ, hệ thống chưa nhận diện rõ nội dung câu hỏi của anh/chị. "
+                    "Anh/chị vui lòng cung cấp cụ thể tên thủ tục hành chính cần tư vấn để tôi hỗ trợ chính xác nhé!"
+                )
+
+        rag.web_chain = ClarificationChain()
+        with patch.object(
+            rag.web_searcher,
+            "search",
+            return_value={
+                "success": True,
+                "results": [{"title": "Cổng DVC", "url": "https://dichvucong.gov.vn", "content": "..."}],
+                "sources": ["https://dichvucong.gov.vn"],
+                "latency_sec": 0.3,
+            },
+        ):
+            res = rag.query_web_search("Alo một khởi bà thủ tục gì đó?", start_total=0.0, retrieval_latency=0.05)
+
+        self.assertEqual(res["source_type"], "clarification")
+        self.assertFalse(res["warning_issued"])
+        self.assertEqual(res["sources"], [])
+        self.assertNotIn("⚠️ CẢNH BÁO TRA CỨU INTERNET", res["answer"])
+        self.assertNotIn("📚 NGUỒN TRA CỨU INTERNET", res["answer"])
+        self.assertIn("chưa nhận diện rõ", res["answer"])
+
 
 if __name__ == "__main__":
     unittest.main()
