@@ -6,18 +6,102 @@ Thiết kế Kiến trúc 2 Tầng:
 Tự động dọn dẹp ngữ cảnh (Session Auto-Flush) khi camera phát hiện người đó rời đi.
 """
 import json
+import re
 import sqlite3
 import time
 import threading
+import unicodedata
 from pathlib import Path
 from typing import Dict, List, Optional, Any, Union
 from dataclasses import dataclass, field, asdict
+
+
+def _strip_accents(text: str) -> str:
+    """Loại bỏ dấu tiếng Việt để chuẩn hóa định danh nhóm thủ tục."""
+    text = text.replace("đ", "d").replace("Đ", "D")
+    nfkd = unicodedata.normalize("NFKD", text)
+    return "".join(ch for ch in nfkd if not unicodedata.combining(ch))
 
 
 class SessionState:
     """Định nghĩa các trạng thái của một phiên hội thoại."""
     NORMAL = "NORMAL"
     AWAITING_CLARIFICATION = "AWAITING_CLARIFICATION"
+
+
+_PROCEDURE_KEYWORDS: Dict[str, str] = {
+    "thẻ căn cước": "thẻ căn cước",
+    "căn cước": "căn cước",
+    "đăng ký kết hôn": "đăng ký kết hôn",
+    "kết hôn": "đăng ký kết hôn",
+    "khai sinh": "đăng ký khai sinh",
+    "khai tử": "đăng ký khai tử",
+    "tạm trú": "đăng ký tạm trú",
+    "thường trú": "đăng ký thường trú",
+    "hộ chiếu": "cấp hộ chiếu",
+    "visa": "thủ tục visa",
+    "sổ đỏ": "sang tên sổ đỏ",
+    "đất đai": "thủ tục đất đai",
+    "chứng thực": "chứng thực bản sao",
+    "sao y": "chứng thực bản sao",
+    "công chứng": "chứng thực bản sao",
+    "tình trạng hôn nhân": "xác nhận tình trạng hôn nhân",
+    "độc thân": "xác nhận tình trạng hôn nhân",
+    "giấy phép lái xe": "cấp đổi giấy phép lái xe",
+    "bằng lái": "cấp đổi giấy phép lái xe",
+    "gplx": "cấp đổi giấy phép lái xe",
+    "hộ kinh doanh": "đăng ký hộ kinh doanh",
+    "bảo hiểm y tế": "cấp lại thẻ bảo hiểm y tế",
+    "thẻ bhyt": "cấp lại thẻ bảo hiểm y tế",
+    "bhyt": "cấp lại thẻ bảo hiểm y tế",
+    # Hỗ trợ tiếng Việt không dấu (Accentless input)
+    "the can cuoc": "thẻ căn cước",
+    "can cuoc": "căn cước",
+    "dang ky ket hon": "đăng ký kết hôn",
+    "ket hon": "đăng ký kết hôn",
+    "khai tu": "đăng ký khai tử",
+    "tam tru": "đăng ký tạm trú",
+    "thuong tru": "đăng ký thường trú",
+    "ho chieu": "cấp hộ chiếu",
+    "so do": "sang tên sổ đỏ",
+    "dat dai": "thủ tục đất đai",
+    "chung thuc": "chứng thực bản sao",
+    "cong chung": "chứng thực bản sao",
+    "tinh trang hon nhan": "xác nhận tình trạng hôn nhân",
+    "doc than": "xác nhận tình trạng hôn nhân",
+    "giay phep lai xe": "cấp đổi giấy phép lái xe",
+    "bang lai": "cấp đổi giấy phép lái xe",
+    "ho kinh doanh": "đăng ký hộ kinh doanh",
+    "bao hiem y te": "cấp lại thẻ bảo hiểm y tế",
+    "the bhyt": "cấp lại thẻ bảo hiểm y tế",
+}
+
+_TARGET_KEYWORDS: Dict[str, str] = {
+    "dưới 14 tuổi": "trẻ em dưới 14 tuổi",
+    "trẻ em": "trẻ em",
+    "trẻ nhỏ": "trẻ em",
+    "người lớn": "người từ 14 tuổi trở lên",
+    "từ 14 tuổi": "người từ 14 tuổi trở lên",
+}
+
+_ACTION_KEYWORDS: Dict[str, str] = {
+    "cấp mới": "cấp mới",
+    "làm mới": "cấp mới",
+    "lần đầu": "cấp mới lần đầu",
+    "cấp đổi": "cấp đổi",
+    "đổi lại": "cấp đổi",
+    "cấp lại": "cấp lại do bị mất",
+    "bị mất": "cấp lại do bị mất",
+    "mất thẻ": "cấp lại do bị mất",
+}
+
+_FACET_KEYWORDS: Dict[str, tuple] = {
+    "documents": ("hồ sơ", "giấy tờ", "thành phần", "chuẩn bị", "mang theo", "cần gì", "những gì"),
+    "fee": ("lệ phí", "chi phí", "bao nhiêu tiền", "mức thu", "mất tiền", "miễn phí", "đóng tiền", "phí"),
+    "processing_time": ("bao lâu", "mấy ngày", "thời hạn", "thời gian trả", "khi nào nhận", "mất mấy"),
+    "location": ("ở đâu", "chỗ nào", "nộp ở", "địa điểm", "cơ quan nào", "quầy nào", "bộ phận"),
+    "navigation": ("dẫn tôi", "đưa tôi", "dẫn tới", "qua phòng", "tới bàn", "đến phòng"),
+}
 
 
 @dataclass
@@ -63,55 +147,46 @@ class SessionSlots:
             return "doc_than"
         if "đăng ký xe" in s or "dang ky xe" in s:
             return "dang_ky_xe"
+        if "bảo hiểm y tế" in s or "bao hiem y te" in s or "bhyt" in s:
+            return "bao_hiem_y_te"
+        if "hộ kinh doanh" in s or "ho kinh doanh" in s:
+            return "ho_kinh_doanh"
         if "visa" in s:
             return "visa"
-        return s
+
+        # Chuẩn hóa động cho mọi thủ tục mới chưa liệt kê cứng
+        norm = _strip_accents(s)
+        norm = re.sub(r"^(?:quy\s+dinh\s+)?(?:thu\s+tuc\s+hanh\s+chinh\s*:\s*)?", "", norm)
+        norm = re.sub(r"\([^)]*\)", "", norm)
+        norm = re.sub(
+            r"^(?:thu\s+tuc\s+|dang\s+ky\s+|cap\s+lai\s*,?\s*cap\s+doi\s+|cap\s+lai\s+|cap\s+doi\s+|cap\s+moi\s+|cap\s+|thanh\s+lap\s+|lam\s+|thuc\s+hien\s+)+",
+            "",
+            norm,
+        )
+        norm = re.sub(r"^(?:the|giay|so|ho\s+so)\s+", "", norm)
+        norm = re.sub(r"[^a-z0-9]+", "_", norm).strip("_")
+        return norm or s
+
+    def pin_procedure_if_empty(self, retrieved_procedure: Optional[str]) -> None:
+        """Ghim động tên thủ tục từ metadata tài liệu RAG vừa truy hồi khi slot đang trống."""
+        if self.procedure_name or not retrieved_procedure:
+            return
+        cleaned = re.sub(
+            r"^(?:QUY\s+ĐỊNH\s+)?THỦ\s+TỤC\s+HÀNH\s+CHÍNH\s*:\s*",
+            "",
+            retrieved_procedure.strip(),
+            flags=re.IGNORECASE,
+        )
+        cleaned = re.sub(r"^(?:Thủ\s+tục\s+)+", "", cleaned, flags=re.IGNORECASE).strip(" :.-")
+        if cleaned:
+            self.procedure_name = cleaned.lower()
 
     def update_from_query(self, query: str):
         """Tự động trích xuất thực thể thủ tục, đối tượng, hình thức từ câu hỏi."""
         if not query:
             return
         q = query.lower()
-        procedures = {
-            "thẻ căn cước": "thẻ căn cước",
-            "căn cước": "căn cước",
-            "đăng ký kết hôn": "đăng ký kết hôn",
-            "kết hôn": "đăng ký kết hôn",
-            "khai sinh": "đăng ký khai sinh",
-            "khai tử": "đăng ký khai tử",
-            "tạm trú": "đăng ký tạm trú",
-            "thường trú": "đăng ký thường trú",
-            "hộ chiếu": "cấp hộ chiếu",
-            "visa": "thủ tục visa",
-            "sổ đỏ": "sang tên sổ đỏ",
-            "đất đai": "thủ tục đất đai",
-            "chứng thực": "chứng thực bản sao",
-            "sao y": "chứng thực bản sao",
-            "công chứng": "chứng thực bản sao",
-            "tình trạng hôn nhân": "xác nhận tình trạng hôn nhân",
-            "độc thân": "xác nhận tình trạng hôn nhân",
-            "giấy phép lái xe": "cấp đổi giấy phép lái xe",
-            "bằng lái": "cấp đổi giấy phép lái xe",
-            "gplx": "cấp đổi giấy phép lái xe",
-            # Hỗ trợ tiếng Việt không dấu (Accentless input)
-            "the can cuoc": "thẻ căn cước",
-            "can cuoc": "căn cước",
-            "dang ky ket hon": "đăng ký kết hôn",
-            "ket hon": "đăng ký kết hôn",
-            "khai tu": "đăng ký khai tử",
-            "tam tru": "đăng ký tạm trú",
-            "thuong tru": "đăng ký thường trú",
-            "ho chieu": "cấp hộ chiếu",
-            "so do": "sang tên sổ đỏ",
-            "dat dai": "thủ tục đất đai",
-            "chung thuc": "chứng thực bản sao",
-            "cong chung": "chứng thực bản sao",
-            "tinh trang hon nhan": "xác nhận tình trạng hôn nhân",
-            "doc than": "xác nhận tình trạng hôn nhân",
-            "giay phep lai xe": "cấp đổi giấy phép lái xe",
-            "bang lai": "cấp đổi giấy phép lái xe",
-        }
-        for kw, proc in procedures.items():
+        for kw, proc in _PROCEDURE_KEYWORDS.items():
             if kw in q:
                 if self.procedure_name:
                     if self._canonical_procedure_group(self.procedure_name) != self._canonical_procedure_group(proc):
@@ -126,29 +201,12 @@ class SessionSlots:
                     self.procedure_name = proc
                 break
 
-        targets = {
-            "dưới 14 tuổi": "trẻ em dưới 14 tuổi",
-            "trẻ em": "trẻ em",
-            "trẻ nhỏ": "trẻ em",
-            "người lớn": "người từ 14 tuổi trở lên",
-            "từ 14 tuổi": "người từ 14 tuổi trở lên",
-        }
-        for kw, tgt in targets.items():
+        for kw, tgt in _TARGET_KEYWORDS.items():
             if kw in q:
                 self.target_citizen = tgt
                 break
 
-        actions = {
-            "cấp mới": "cấp mới",
-            "làm mới": "cấp mới",
-            "lần đầu": "cấp mới lần đầu",
-            "cấp đổi": "cấp đổi",
-            "đổi lại": "cấp đổi",
-            "cấp lại": "cấp lại do bị mất",
-            "bị mất": "cấp lại do bị mất",
-            "mất thẻ": "cấp lại do bị mất",
-        }
-        for kw, act in actions.items():
+        for kw, act in _ACTION_KEYWORDS.items():
             if kw in q:
                 self.action_type = act
                 break
@@ -157,15 +215,8 @@ class SessionSlots:
         """Nhận diện các khía cạnh đã hỏi/đã trả lời trong lượt hội thoại (hỗ trợ gợi ý chủ động DST)."""
         q_low = (query or "").lower()
         combined = f"{q_low} {(answer or '').lower()}"
-        facet_keywords = {
-            "documents": ("hồ sơ", "giấy tờ", "thành phần", "chuẩn bị", "mang theo", "cần gì", "những gì"),
-            "fee": ("lệ phí", "chi phí", "bao nhiêu tiền", "mức thu", "mất tiền", "miễn phí", "đóng tiền", "phí"),
-            "processing_time": ("bao lâu", "mấy ngày", "thời hạn", "thời gian trả", "khi nào nhận", "mất mấy"),
-            "location": ("ở đâu", "chỗ nào", "nộp ở", "địa điểm", "cơ quan nào", "quầy nào", "bộ phận"),
-            "navigation": ("dẫn tôi", "đưa tôi", "dẫn tới", "qua phòng", "tới bàn", "đến phòng"),
-        }
         newly_seen: List[str] = []
-        for facet, kws in facet_keywords.items():
+        for facet, kws in _FACET_KEYWORDS.items():
             # Khía cạnh từ câu hỏi người dân luôn ghi nhận; câu trả lời chỉ ghi nhận nếu đủ rõ
             if any(kw in q_low for kw in kws) or (facet != "navigation" and any(kw in combined for kw in kws[:3])):
                 if facet not in self.asked_facets:
@@ -336,13 +387,10 @@ class DialogueSession:
         if not sections:
             return ""
             
-        full_context = (
-            "\n" + "=" * 55 + "\n"
-            "NGỮ CẢNH HỘI THOẠI ĐA LƯỢT (HÃY DÙNG ĐỂ GIẢI NGHĨA ĐẠI TỪ THAY THẾ 'thế thì', 'cái đó', 'ở đâu', 'mất bao lâu'):\n"
-            + "\n\n".join(sections)
-            + "\n" + "=" * 55 + "\n"
+        return (
+            "NGỮ CẢNH HỘI THOẠI ĐA LƯỢT (dùng để giải nghĩa đại từ thay thế):\n"
+            + "\n".join(sections)
         )
-        return full_context
 
 
 class DialogueSessionManager:
@@ -414,6 +462,9 @@ class DialogueSessionManager:
         if self.db_path != ":memory:":
             try:
                 self._conn.execute("PRAGMA journal_mode=WAL")
+                self._conn.execute("PRAGMA synchronous=NORMAL")
+                self._conn.execute("PRAGMA temp_store=MEMORY")
+                self._conn.execute("PRAGMA cache_size=-2000")
             except sqlite3.Error as exc:
                 print(f"[!] SQLite WAL mode warning ({self.db_path}): {exc}")
         self._conn.execute(
@@ -552,6 +603,10 @@ class DialogueSessionManager:
     def _counter_for_procedure(proc_group: str) -> str:
         if proc_group in ("chung_thuc", "dat_dai"):
             return "Phòng Công chứng"
+        if "bao_hiem" in proc_group or "bhyt" in proc_group or "bhxh" in proc_group:
+            return "Cơ quan Bảo hiểm xã hội"
+        if "ho_kinh_doanh" in proc_group or "kinh_doanh" in proc_group:
+            return "Bộ phận Một cửa - Đăng ký kinh doanh"
         return "Phòng Một cửa"
 
     def suggest_next_questions(

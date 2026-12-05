@@ -6,10 +6,13 @@ Bao gồm:
   3. Giai đoạn 3: Sentence-Boundary Streaming TTS (< 1.5s TTFA) & Tách câu mượt mà.
   4. Giai đoạn 4: Tích hợp hoàn chỉnh vào VoiceAgentPipeline, định danh Track ID và tự động dọn dẹp phiên.
 """
+import os
 import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch, MagicMock
+
+os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 
 PROTOTYPE_DIR = Path(__file__).resolve().parent.parent
 if str(PROTOTYPE_DIR) not in sys.path:

@@ -453,6 +453,61 @@ class TestPipelineAndVisionModules(unittest.TestCase):
             finally:
                 sys.modules.pop("ros2_config.scripts.auto_slam_explorer", None)
 
+    def test_11_pipeline_eager_tts_warmup_and_silent_token_stream(self):
+        """11. Kiểm tra Pipeline khởi chạy tts.warm_up(async_load=True) và phát stream với play_audio=False."""
+        with patch("src.pipeline.AudioRecorder"), \
+             patch("src.pipeline.SpeechToText"), \
+             patch("src.pipeline.VideoCaptureThread"), \
+             patch("src.pipeline.ObjectDetector"), \
+             patch("src.pipeline.TextToSpeech") as mock_tts_cls, \
+             patch("src.rag.retriever.get_embedding_model"), \
+             patch("src.rag.retriever.Chroma"), \
+             patch("src.rag.retriever.get_llm_model"):
+            mock_tts = mock_tts_cls.return_value
+            mock_tts.speak_from_token_stream.return_value = {
+                "audio_path": None,
+                "text": "Lệ phí được miễn.",
+                "cleaned_text": "Lệ phí được miễn.",
+                "ttfa_sec": 0.01,
+                "tts_synth_sec": 0.01,
+                "total_sec": 0.01,
+                "playback_sec": 0.0,
+                "sentences_count": 1,
+                "is_fallback": False,
+                "interrupted": False,
+            }
+            pipe = VoiceAgentPipeline(
+                record_mode="ptt",
+                tts_enabled=True,
+                vision_enabled=False,
+                ros_enabled=False,
+                auto_start_bridge=False,
+            )
+            try:
+                mock_tts.warm_up.assert_called_once_with(async_load=True)
+                with patch.object(
+                    pipe.rag,
+                    "query_stream",
+                    return_value={
+                        "is_stream": True,
+                        "sources": ["thu_tuc.txt"],
+                        "token_stream": lambda: iter(["Lệ phí được miễn."]),
+                        "finalize": lambda: {
+                            "answer": "Lệ phí được miễn.",
+                            "sources": ["thu_tuc.txt"],
+                            "found_in_docs": True,
+                            "source_type": "local",
+                            "warning_issued": False,
+                            "latency": {"total_sec": 0.01},
+                        },
+                    },
+                ):
+                    res = pipe.process_text("Làm căn cước hết bao nhiêu tiền?", speak=True, play_audio=False)
+                self.assertEqual(res["source_type"], "local")
+                mock_tts.speak_from_token_stream.assert_called_once()
+            finally:
+                pipe.cleanup()
+
 
 if __name__ == "__main__":
     unittest.main()

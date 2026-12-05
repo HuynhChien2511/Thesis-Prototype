@@ -11,10 +11,11 @@ Chức năng:
 """
 import asyncio
 import json
+import os
 import re
 import threading
 import time
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Optional, Tuple
 
 import requests
 
@@ -100,7 +101,8 @@ INTERROGATIVE_EXCLUSION_PATTERN = re.compile(
 PROCEDURAL_SUBJECT_START_PATTERN = re.compile(
     r"^(?:(?:cho|giúp)\s+(?:tôi|em|mình)\s+hỏi\s+)?"
     r"(?:thủ\s+tục|hồ\s+sơ|giấy\s+tờ|lệ\s+phí|chi\s+phí|thời\s+hạn|quy\s+định|"
-    r"chứng\s+thực|sao\s+y|đăng\s+ký|làm\s+(?:thẻ|giấy))\b"
+    r"chứng\s+thực|sao\s+y|đăng\s+ký|cấp\s+(?:mới|lại|đổi|phép)|gia\s+hạn|"
+    r"sang\s+tên|tích\s+hợp|xác\s+nhận|làm\s+(?:thẻ|giấy|hộ|sổ))\b"
 )
 
 INFO_QUERY_EXCLUSION_PATTERN = re.compile(
@@ -108,7 +110,9 @@ INFO_QUERY_EXCLUSION_PATTERN = re.compile(
     r"\b(gì|bao\s+nhiêu|bao\s+lâu|mấy\s+giờ|khi\s+nào|thế\s+nào|ra\s+sao|tại\s+sao|vì\s+sao|"
     r"ở\s+đâu|chỗ\s+nào|có\s+cần|cần\s+(?:mang|làm|giấy|chuẩn\s+bị)|thủ\s+tục|hồ\s+sơ|giấy\s+tờ|"
     r"lệ\s+phí|chi\s+phí|thời\s+hạn|quy\s+định|chứng\s+thực|sao\s+y|đăng\s+ký|căn\s+cước|hộ\s+khẩu|"
-    r"tạm\s+trú|làm\s+việc|mở\s+cửa|hỏi\s+về|nói\s+về|tìm\s+hiểu|thông\s+tin\s+về|tư\s+vấn|nộp\s+(?:ở|tại|cho|đến)|"
+    r"tạm\s+trú|bảo\s+hiểm|bhyt|bhxh|hộ\s+kinh\s+doanh|kinh\s+doanh|giấy\s+phép|thuế|"
+    r"gia\s+hạn|cấp\s+(?:mới|lại|đổi|phép)|sang\s+tên|tích\s+hợp|xác\s+nhận|"
+    r"làm\s+việc|mở\s+cửa|hỏi\s+về|nói\s+về|tìm\s+hiểu|thông\s+tin\s+về|tư\s+vấn|nộp\s+(?:ở|tại|cho|đến)|"
     r"gồm\s+những|như\s+thế\s+nào)\b)"
 )
 
@@ -143,7 +147,7 @@ def parse_robot_voice_command(text: str) -> Optional[Dict[str, Any]]:
 
     best_key: Optional[str] = None
     for alias in sorted(WAYPOINT_ALIASES.keys(), key=len, reverse=True):
-        if alias in slug:
+        if re.search(rf"(?:^|_){re.escape(alias)}(?:$|_)", slug):
             best_key = WAYPOINT_ALIASES[alias]
             break
 
@@ -181,17 +185,18 @@ def parse_robot_voice_command(text: str) -> Optional[Dict[str, Any]]:
         }
 
     # 4. Kiểm tra lệnh di chuyển cơ bản Cấp 1 (/cmd_vel - không cần bản đồ)
-    for patterns, label, lin_x, ang_z, dur, reply in MOTION_RULES:
-        for pat in patterns:
-            if re.search(pat, q_lower):
-                return {
-                    "intent": "cmd_vel",
-                    "label": label,
-                    "linear_x": lin_x,
-                    "angular_z": ang_z,
-                    "duration_sec": dur,
-                    "speak_text": reply,
-                }
+    if not has_interrogative and not starts_with_procedural:
+        for patterns, label, lin_x, ang_z, dur, reply in MOTION_RULES:
+            for pat in patterns:
+                if re.search(pat, q_lower):
+                    return {
+                        "intent": "cmd_vel",
+                        "label": label,
+                        "linear_x": lin_x,
+                        "angular_z": ang_z,
+                        "duration_sec": dur,
+                        "speak_text": reply,
+                    }
 
     return None
 
@@ -199,22 +204,55 @@ def parse_robot_voice_command(text: str) -> Optional[Dict[str, Any]]:
 class ROSBridgeClient:
     """Client HTTP đồng bộ gọn nhẹ để VoiceAgentPipeline giao tiếp với bridge_server.py."""
 
-    def __init__(self, host: str = "127.0.0.1", port: int = DEFAULT_BRIDGE_PORT):
+    def __init__(
+        self,
+        host: str = "127.0.0.1",
+        port: int = DEFAULT_BRIDGE_PORT,
+        auth_token: Optional[str] = None,
+    ):
         self.base_url = f"http://{host}:{port}"
+        self.auth_token = (
+            os.getenv("ROS_BRIDGE_TOKEN", "").strip()
+            if auth_token is None
+            else auth_token.strip()
+        )
         self._session = requests.Session()
+        if self.auth_token:
+            self._session.headers.update(
+                {
+                    "Authorization": f"Bearer {self.auth_token}",
+                    "X-Bridge-Token": self.auth_token,
+                }
+            )
+        self._session_lock = threading.Lock()
         self._last_battery_warn_ts: float = 0.0
+
+    def _safe_get(self, path: str, timeout: float) -> Optional[requests.Response]:
+        with self._session_lock:
+            return self._session.get(f"{self.base_url}{path}", timeout=timeout)
+
+    def _safe_post(self, path: str, timeout: float, json_payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        try:
+            with self._session_lock:
+                if json_payload is None:
+                    resp = self._session.post(f"{self.base_url}{path}", timeout=timeout)
+                else:
+                    resp = self._session.post(f"{self.base_url}{path}", json=json_payload, timeout=timeout)
+            return resp.json()
+        except Exception as exc:
+            return {"ok": False, "ros_connected": False, "error": str(exc)}
 
     def is_bridge_alive(self, timeout: float = 0.35) -> bool:
         try:
-            resp = self._session.get(f"{self.base_url}/health", timeout=timeout)
-            return resp.status_code == 200
+            resp = self._safe_get("/health", timeout=timeout)
+            return resp is not None and resp.status_code == 200
         except Exception:
             return False
 
     def get_health(self, timeout: float = 0.4) -> Optional[Dict[str, Any]]:
         try:
-            resp = self._session.get(f"{self.base_url}/health", timeout=timeout)
-            if resp.status_code == 200:
+            resp = self._safe_get("/health", timeout=timeout)
+            if resp is not None and resp.status_code == 200:
                 return resp.json()
         except Exception:
             pass
@@ -222,8 +260,8 @@ class ROSBridgeClient:
 
     def get_telemetry(self, timeout: float = 0.4) -> Optional[Dict[str, Any]]:
         try:
-            resp = self._session.get(f"{self.base_url}/api/telemetry", timeout=timeout)
-            if resp.status_code == 200:
+            resp = self._safe_get("/api/telemetry", timeout=timeout)
+            if resp is not None and resp.status_code == 200:
                 return resp.json()
         except Exception:
             pass
@@ -237,11 +275,7 @@ class ROSBridgeClient:
         return float(telemetry.get("odom", {}).get("angular_w", 0.0))
 
     def emergency_stop(self, timeout: float = 0.5) -> Dict[str, Any]:
-        try:
-            resp = self._session.post(f"{self.base_url}/api/stop", timeout=timeout)
-            return resp.json()
-        except Exception as exc:
-            return {"ok": False, "ros_connected": False, "error": str(exc)}
+        return self._safe_post("/api/stop", timeout=timeout)
 
     def send_cmd_vel(
         self,
@@ -257,11 +291,7 @@ class ROSBridgeClient:
             "duration_sec": duration_sec,
             "label": label,
         }
-        try:
-            resp = self._session.post(f"{self.base_url}/api/cmd_vel", json=payload, timeout=timeout)
-            return resp.json()
-        except Exception as exc:
-            return {"ok": False, "ros_connected": False, "error": str(exc)}
+        return self._safe_post("/api/cmd_vel", timeout=timeout, json_payload=payload)
 
     def navigate_to(
         self,
@@ -272,33 +302,13 @@ class ROSBridgeClient:
         payload: Dict[str, Any] = {"target_name": target_name}
         if request_id:
             payload["request_id"] = request_id
-        try:
-            resp = self._session.post(
-                f"{self.base_url}/api/navigate",
-                json=payload,
-                timeout=timeout,
-            )
-            return resp.json()
-        except Exception as exc:
-            return {"ok": False, "ros_connected": False, "error": str(exc)}
+        return self._safe_post("/api/navigate", timeout=timeout, json_payload=payload)
 
     def cancel_navigation(self, timeout: float = 0.8) -> Dict[str, Any]:
-        try:
-            resp = self._session.post(f"{self.base_url}/api/cancel", timeout=timeout)
-            return resp.json()
-        except Exception as exc:
-            return {"ok": False, "ros_connected": False, "error": str(exc)}
+        return self._safe_post("/api/cancel", timeout=timeout)
 
     def init_pose(self, x: float = 0.0, y: float = 0.0, theta: float = 0.0, timeout: float = 0.8) -> Dict[str, Any]:
-        try:
-            resp = self._session.post(
-                f"{self.base_url}/api/init_pose",
-                json={"x": x, "y": y, "theta": theta},
-                timeout=timeout,
-            )
-            return resp.json()
-        except Exception as exc:
-            return {"ok": False, "ros_connected": False, "error": str(exc)}
+        return self._safe_post("/api/init_pose", timeout=timeout, json_payload={"x": x, "y": y, "theta": theta})
 
     def execute_voice_command(self, text: str) -> Optional[Dict[str, Any]]:
         """
@@ -348,11 +358,20 @@ class ROSBridgeClient:
             answer = (
                 "Dạ, cầu nối IPC đã nhận lệnh nhưng phân hệ ROS 2 bên Robot hiện chưa kết nối ạ."
             )
-        elif intent == "navigate_to_pose" and res.get("nav2_ready") is False:
-            answer = (
-                f"Dạ, phân hệ ROS 2 đã kết nối nhưng hệ thống dẫn đường bản đồ Nav2 hiện chưa được bật, "
-                f"nên em chưa thể tự dẫn đường tới {cmd['display_name']} ạ."
-            )
+        elif intent == "navigate_to_pose":
+            nav2_ready = res.get("nav2_ready")
+            if nav2_ready is False:
+                fresh_health = self.get_health(timeout=0.25)
+                if fresh_health and fresh_health.get("nav2_ready") is True:
+                    nav2_ready = True
+                    res["nav2_ready"] = True
+            if nav2_ready is False:
+                answer = (
+                    f"Dạ, phân hệ ROS 2 đã kết nối nhưng hệ thống dẫn đường bản đồ Nav2 hiện chưa được bật, "
+                    f"nên em chưa thể tự dẫn đường tới {cmd['display_name']} ạ."
+                )
+            else:
+                answer = cmd["speak_text"]
         else:
             answer = cmd["speak_text"]
 
@@ -390,11 +409,26 @@ class ROSBridgeMonitor:
         host: str = "127.0.0.1",
         port: int = DEFAULT_BRIDGE_PORT,
         on_event: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+        auth_token: Optional[str] = None,
     ):
         self.url = f"ws://{host}:{port}/ws?role=monitor"
         self.on_event = on_event
+        self.auth_token = (
+            os.getenv("ROS_BRIDGE_TOKEN", "").strip()
+            if auth_token is None
+            else auth_token.strip()
+        )
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
+        self._last_err_msg: str = ""
+        self._last_err_ts: float = 0.0
+
+    def _log_monitor_error(self, msg: str) -> None:
+        now = time.monotonic()
+        if msg != self._last_err_msg or (now - self._last_err_ts) >= 30.0:
+            self._last_err_msg = msg
+            self._last_err_ts = now
+            print(f"[⚠️ ROS MONITOR] {msg}")
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -417,7 +451,7 @@ class ROSBridgeMonitor:
 
     async def _monitor_forever(self) -> None:
         while not self._stop_event.is_set():
-            client = StdlibWebSocketClient(self.url, connect_timeout=1.5)
+            client = StdlibWebSocketClient(self.url, connect_timeout=1.5, auth_token=self.auth_token)
             was_connected = False
             try:
                 await client.connect()
@@ -440,17 +474,18 @@ class ROSBridgeMonitor:
                     if self.on_event:
                         try:
                             self.on_event(event, data)
-                        except Exception:
-                            pass
-            except Exception:
-                pass
+                        except Exception as cb_exc:
+                            self._log_monitor_error(f"Lỗi on_event callback ({event}): {cb_exc}")
+            except Exception as conn_exc:
+                if not self._stop_event.is_set():
+                    self._log_monitor_error(f"Lỗi kết nối/đọc WebSocket ({self.url}): {conn_exc}")
             finally:
                 await client.close()
                 if was_connected and self.on_event:
                     try:
                         self.on_event("bridge_disconnected", {})
-                    except Exception:
-                        pass
+                    except Exception as cb_exc:
+                        self._log_monitor_error(f"Lỗi callback bridge_disconnected: {cb_exc}")
 
             if not self._stop_event.is_set():
                 for _ in range(20):

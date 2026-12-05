@@ -1,0 +1,22 @@
+QUY ĐỊNH THỦ TỤC HÀNH CHÍNH: CẤP LẠI, CẤP ĐỔI THẺ BẢO HIỂM Y TẾ (BHYT)
+(Ban hành kèm theo Luật Bảo hiểm y tế và Nghị định số 146/2018/NĐ-CP của Chính phủ)
+
+Điều 1. Các trường hợp cấp lại, cấp đổi thẻ Bảo hiểm y tế
+1. Cấp lại thẻ BHYT (không thay đổi thông tin): Áp dụng khi thẻ bảo hiểm y tế bị mất, rách hoặc hư hỏng không sử dụng được.
+2. Cấp đổi thẻ BHYT (có điều chỉnh thông tin): Áp dụng khi người tham gia thay đổi thông tin nhân thân (họ tên, ngày tháng năm sinh, giới tính), thay đổi nơi đăng ký khám chữa bệnh ban đầu hoặc thay đổi mức quyền lợi hưởng bảo hiểm y tế.
+
+Điều 2. Thành phần hồ sơ cấp lại, cấp đổi thẻ BHYT
+Hồ sơ bao gồm:
+1. Tờ khai tham gia, điều chỉnh thông tin BHXH, BHYT (Mẫu TK1-TS theo quy định của Bảo hiểm xã hội Việt Nam).
+2. Thẻ BHYT cũ còn giữ (nếu đổi thẻ do rách, hỏng hoặc thay đổi thông tin).
+3. Giấy tờ chứng minh liên quan (Thẻ căn cước, Căn cước công dân, giấy khai sinh hoặc giấy tờ hưởng quyền lợi cao hơn) trong trường hợp điều chỉnh thông tin nhân thân hoặc mức hưởng mà chưa đồng bộ từ Cơ sở dữ liệu quốc gia về dân cư. Đối với người lao động tại doanh nghiệp, hồ sơ nộp thông qua đơn vị sử dụng lao động (Mẫu D01-TS).
+
+Điều 3. Hình thức và Nơi nộp hồ sơ
+1. Nộp trực tiếp hoặc qua bưu điện: Tại Bộ phận Một cửa của cơ quan Bảo hiểm xã hội cấp huyện/tỉnh nơi cư trú hoặc tổ chức dịch vụ thu BHYT.
+2. Nộp trực tuyến (Khuyến khích): Qua ứng dụng VssID, Cổng Dịch vụ công BHXH Việt Nam (dichvucong.baohiemxahoi.gov.vn) hoặc Cổng Dịch vụ công Quốc gia (dichvucong.gov.vn) bằng tài khoản VNeID mức độ 2.
+
+Điều 4. Thời hạn giải quyết
+Thời hạn giải quyết thông thường từ 05 đến 07 ngày làm việc kể từ ngày cơ quan Bảo hiểm xã hội nhận đủ hồ sơ hợp lệ. Trong thời gian chờ cấp lại hoặc cấp đổi, người tham gia vẫn được đảm bảo quyền lợi khám chữa bệnh bằng ứng dụng VssID, VNeID mức độ 2 hoặc Thẻ căn cước/CCCD gắn chip.
+
+Điều 5. Lệ phí thực hiện
+Thủ tục cấp lại, cấp đổi thẻ Bảo hiểm y tế (BHYT) được miễn lệ phí hoàn toàn (0 đồng) đối với mọi người tham gia theo quy định hiện hành của ngành Bảo hiểm xã hội.

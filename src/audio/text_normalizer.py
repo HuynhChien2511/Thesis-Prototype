@@ -53,7 +53,7 @@ def clean_markdown_for_speech(text: str) -> str:
 
     # Chuyển đổi hộp cảnh báo tìm kiếm internet thành lời đọc tự nhiên cho loa ngoài (A2 confirmed)
     text = re.sub(
-        r"⚠️\s*CẢNH BÁO TRA CỨU INTERNET:[\s\S]*?(?=Quý công dân|\n\n|$)",
+        r"⚠️\s*CẢNH BÁO TRA CỨU INTERNET:[\s\S]*?(?:\n\s*\n|$)",
         "Lưu ý: Thông tin sau được tôi tra cứu từ internet, chưa có trong quy định nội bộ của cơ quan. ",
         text,
         flags=re.IGNORECASE

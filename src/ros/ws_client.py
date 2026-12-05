@@ -18,26 +18,44 @@ from urllib.parse import urlparse
 _WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
-def get_wsl_gateway_ip() -> Optional[str]:
+def get_wsl_gateway_ip(
+    route_file: str = "/proc/net/route",
+    resolv_file: str = "/etc/resolv.conf",
+) -> Optional[str]:
     """
-    Đọc bảng định tuyến `/proc/net/route` trên Linux để tìm IP Gateway mặc định
-    (chính là IP máy chủ Windows Host khi WSL 2 chạy ở chế độ mạng NAT).
+    Tìm IP Gateway mặc định của Windows Host từ bên trong WSL 2:
+      1. Đọc bảng định tuyến `/proc/net/route` (gateway của route mặc định `00000000`).
+      2. Dự phòng đọc `nameserver` từ `/etc/resolv.conf` nếu bảng route không khả dụng.
     """
-    route_file = "/proc/net/route"
-    if not os.path.exists(route_file):
-        return None
-    try:
-        with open(route_file, "r", encoding="utf-8") as f:
-            lines = f.readlines()[1:]
-        for line in lines:
-            fields = line.strip().split()
-            if len(fields) >= 3 and fields[1] == "00000000":
-                gw_hex = fields[2]
-                # Linux /proc/net/route lưu IPv4 dưới dạng hex little-endian 32-bit
-                gw_int = int(gw_hex, 16)
-                return socket.inet_ntoa(struct.pack("<L", gw_int))
-    except OSError:
-        return None
+    if route_file and os.path.exists(route_file):
+        try:
+            with open(route_file, "r", encoding="utf-8") as f:
+                lines = f.readlines()[1:]
+            for line in lines:
+                fields = line.strip().split()
+                if len(fields) >= 3 and fields[1] == "00000000" and fields[2] != "00000000":
+                    gw_hex = fields[2]
+                    # Linux /proc/net/route lưu IPv4 dưới dạng hex little-endian 32-bit
+                    gw_int = int(gw_hex, 16)
+                    return socket.inet_ntoa(struct.pack("<L", gw_int))
+        except (OSError, ValueError):
+            pass
+
+    if resolv_file and os.path.exists(resolv_file):
+        try:
+            with open(resolv_file, "r", encoding="utf-8") as f:
+                for line in f:
+                    parts = line.strip().split()
+                    if len(parts) >= 2 and parts[0].lower() == "nameserver":
+                        candidate_ip = parts[1].strip()
+                        try:
+                            socket.inet_aton(candidate_ip)
+                        except OSError:
+                            continue
+                        if not candidate_ip.startswith("127."):
+                            return candidate_ip
+        except OSError:
+            pass
     return None
 
 
@@ -46,16 +64,13 @@ def build_candidate_bridge_urls(
     port: int = 8765,
     path: str = "/ws",
 ) -> List[str]:
-    """Tạo danh sách các WebSocket URL ứng viên theo thứ tự ưu tiên."""
+    """Tạo danh sách các WebSocket URL ứng viên theo thứ tự ưu tiên (ưu tiên wsl_gw trước 127.0.0.1 khi không ghi đè host)."""
     hosts: List[str] = []
     env_host = os.environ.get("ROS_BRIDGE_HOST", "").strip()
-    for candidate in (explicit_host, env_host, "127.0.0.1"):
+    wsl_gw = get_wsl_gateway_ip()
+    for candidate in (explicit_host, env_host, wsl_gw, "127.0.0.1"):
         if candidate and candidate not in hosts:
             hosts.append(candidate)
-
-    wsl_gw = get_wsl_gateway_ip()
-    if wsl_gw and wsl_gw not in hosts:
-        hosts.append(wsl_gw)
 
     norm_path = path if path.startswith("/") else f"/{path}"
     return [f"ws://{h}:{port}{norm_path}" for h in hosts]
@@ -90,16 +105,34 @@ def _encode_frame(opcode: int, payload: bytes) -> bytes:
 class StdlibWebSocketClient:
     """Async WebSocket Client gọn nhẹ theo chuẩn RFC 6455."""
 
-    def __init__(self, url: str, connect_timeout: float = 3.0):
+    DEFAULT_MAX_PAYLOAD_BYTES = 4 * 1024 * 1024  # 4 MB
+
+    def __init__(
+        self,
+        url: str,
+        connect_timeout: float = 3.0,
+        max_payload_bytes: int = DEFAULT_MAX_PAYLOAD_BYTES,
+        auth_token: Optional[str] = None,
+    ):
         self.url = url
         self.connect_timeout = connect_timeout
+        self.max_payload_bytes = max(1, int(max_payload_bytes))
+        self.auth_token = (
+            os.environ.get("ROS_BRIDGE_TOKEN", "").strip()
+            if auth_token is None
+            else auth_token.strip()
+        )
         self.reader: Optional[asyncio.StreamReader] = None
         self.writer: Optional[asyncio.StreamWriter] = None
         self.closed = True
         self._write_lock = asyncio.Lock()
         self._pending_read_task: Optional[asyncio.Task] = None
+        self._fragments: List[bytes] = []
+        self._current_opcode: Optional[int] = None
 
     async def connect(self) -> None:
+        self._fragments.clear()
+        self._current_opcode = None
         parsed = urlparse(self.url)
         host = parsed.hostname or "127.0.0.1"
         port = parsed.port or (443 if parsed.scheme == "wss" else 80)
@@ -118,11 +151,19 @@ class StdlibWebSocketClient:
             hashlib.sha1((ws_key + _WS_MAGIC_GUID).encode("ascii")).digest()
         ).decode("ascii")
 
+        auth_headers = ""
+        if self.auth_token:
+            auth_headers = (
+                f"Authorization: Bearer {self.auth_token}\r\n"
+                f"X-Bridge-Token: {self.auth_token}\r\n"
+            )
+
         handshake = (
             f"GET {path} HTTP/1.1\r\n"
             f"Host: {host}:{port}\r\n"
             f"Upgrade: websocket\r\n"
             f"Connection: Upgrade\r\n"
+            f"{auth_headers}"
             f"Sec-WebSocket-Key: {ws_key}\r\n"
             f"Sec-WebSocket-Version: 13\r\n"
             f"\r\n"
@@ -135,8 +176,10 @@ class StdlibWebSocketClient:
             timeout=self.connect_timeout,
         )
         header_text = raw_headers.decode("latin-1")
-        status_line = header_text.split("\r\n", 1)[0]
-        if "101" not in status_line:
+        status_line = header_text.split("\r\n", 1)[0].strip()
+        status_parts = status_line.split(" ", 2)
+        status_code = int(status_parts[1]) if len(status_parts) >= 2 and status_parts[1].isdigit() else 0
+        if status_code != 101:
             await self.close()
             raise ConnectionError(f"WebSocket handshake failed: {status_line}")
 
@@ -178,10 +221,7 @@ class StdlibWebSocketClient:
             await self.writer.drain()
 
     async def recv_text(self, timeout: Optional[float] = None) -> Optional[str]:
-        """Đọc thông điệp text kế tiếp; tự động phản hồi Ping và không hủy khung đang đọc dở khi timeout."""
-        fragments: List[bytes] = []
-        current_opcode: Optional[int] = None
-
+        """Đọc thông điệp text kế tiếp; tự động phản hồi Ping và giữ state phân mảnh qua timeout."""
         while True:
             if self.reader is None or self.closed:
                 return None
@@ -212,15 +252,17 @@ class StdlibWebSocketClient:
                 continue
 
             if opcode in (0x1, 0x2):
-                current_opcode = opcode
-                fragments = [payload]
-            elif opcode == 0x0 and current_opcode is not None:
-                fragments.append(payload)
+                self._current_opcode = opcode
+                self._fragments = [payload]
+            elif opcode == 0x0 and self._current_opcode is not None:
+                self._fragments.append(payload)
             else:
                 continue
 
             if fin:
-                full_payload = b"".join(fragments)
+                full_payload = b"".join(self._fragments)
+                self._fragments.clear()
+                self._current_opcode = None
                 return full_payload.decode("utf-8", errors="replace")
 
     async def _read_frame(self):
@@ -239,9 +281,12 @@ class StdlibWebSocketClient:
                 ext = await self.reader.readexactly(8)
                 length = struct.unpack("!Q", ext)[0]
 
+            if length > self.max_payload_bytes:
+                raise ValueError(f"WebSocket frame payload vượt giới hạn ({length} > {self.max_payload_bytes})")
+
             mask_key = await self.reader.readexactly(4) if masked else b""
             payload = await self.reader.readexactly(length) if length > 0 else b""
-        except (asyncio.IncompleteReadError, ConnectionError, OSError):
+        except (asyncio.IncompleteReadError, ConnectionError, OSError, ValueError):
             return None
 
         if masked:
@@ -257,6 +302,8 @@ class StdlibWebSocketClient:
             except (asyncio.CancelledError, Exception):
                 pass
         self._pending_read_task = None
+        self._fragments.clear()
+        self._current_opcode = None
 
         async with self._write_lock:
             if self.writer is not None and not self.closed:

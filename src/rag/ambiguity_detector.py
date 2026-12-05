@@ -88,6 +88,180 @@ AMBIGUOUS_PATTERNS = [
     )
 ]
 
+_COMPILED_PROCEDURE_ENTITIES = [
+    (re.compile(pat, re.IGNORECASE), canon_name)
+    for pat, canon_name in SPECIFIC_PROCEDURE_ENTITIES
+]
+_COMPILED_AMBIGUOUS_PATTERNS = [
+    (re.compile(pat, re.IGNORECASE), amb_type, clarification_text, options)
+    for pat, amb_type, clarification_text, options in AMBIGUOUS_PATTERNS
+]
+_RECONSTRUCT_FEE_KEYWORDS = ("tiền", "lệ phí", "phí")
+_RECONSTRUCT_TIME_KEYWORDS = ("bao lâu", "mấy ngày", "thời hạn")
+_RECONSTRUCT_DOCS_KEYWORDS = ("giấy tờ", "hồ sơ", "cần gì")
+_RECONSTRUCT_LOC_KEYWORDS = ("ở đâu", "chỗ nào", "nơi nộp")
+_DEMONSTRATIVE_AMBIG_WORDS = ("cái này", "cái đó", "thủ tục này", "làm này")
+_ACTION_AMBIG_WORDS = ("bao nhiêu", "làm sao", "ở đâu", "thế nào", "cần gì")
+_AMBIG_DEMONSTRATIVE_RE = re.compile(r"\b(cái này|cái đó|thủ tục này|hồ sơ này)\b", re.IGNORECASE)
+
+_LEGACY_SOURCE_TITLE_MAP = (
+    ("can_cuoc", "Thẻ Căn cước"),
+    ("căn cước", "Thẻ Căn cước"),
+    ("tam_tru", "Đăng ký Tạm trú"),
+    ("tạm trú", "Đăng ký Tạm trú"),
+    ("ket_hon", "Đăng ký Kết hôn"),
+    ("kết hôn", "Đăng ký Kết hôn"),
+    ("khai_sinh", "Đăng ký Khai sinh"),
+    ("khai sinh", "Đăng ký Khai sinh"),
+    ("khai_tu", "Đăng ký Khai tử"),
+    ("khai tử", "Đăng ký Khai tử"),
+    ("thuong_tru", "Đăng ký Thường trú"),
+    ("thường trú", "Đăng ký Thường trú"),
+    ("ho_chieu", "Cấp Hộ chiếu"),
+    ("hộ chiếu", "Cấp Hộ chiếu"),
+    ("chung_thuc", "Chứng thực bản sao"),
+    ("chứng thực", "Chứng thực bản sao"),
+    ("hon_nhan", "Xác nhận tình trạng hôn nhân"),
+    ("độc thân", "Xác nhận tình trạng hôn nhân"),
+    ("lai_xe", "Giấy phép lái xe"),
+    ("bằng lái", "Giấy phép lái xe"),
+    ("gplx", "Giấy phép lái xe"),
+)
+
+_VIET_STEM_WORDS = {
+    "thu": "Thủ", "tuc": "tục", "dang": "Đăng", "ky": "ký",
+    "cap": "Cấp", "lai": "lại", "doi": "đổi", "moi": "mới",
+    "ho": "hộ", "kinh": "kinh", "doanh": "doanh", "the": "thẻ",
+    "bao": "bảo", "hiem": "hiểm", "y": "y", "te": "tế",
+    "thanh": "thành", "lap": "lập", "giai": "giải", "the_": "thể",
+    "giay": "Giấy", "phep": "phép", "xay": "xây", "dung": "dựng",
+    "tu": "tư", "phap": "pháp", "ly": "lý", "lich": "lịch",
+    "dat": "đất", "dai": "đai", "thue": "thuế", "xa": "xã", "hoi": "hội",
+}
+
+
+def _clean_procedure_title(raw_title: str) -> str:
+    """Chuẩn hóa tiêu đề thủ tục từ metadata để hiển thị ngắn gọn trong lời nhắc."""
+    title = re.sub(
+        r"^(?:QUY\s+ĐỊNH\s+)?THỦ\s+TỤC\s+HÀNH\s+CHÍNH\s*:\s*",
+        "",
+        (raw_title or "").strip(),
+        flags=re.IGNORECASE,
+    )
+    title = re.sub(r"^(?:Thủ\s+tục\s+)+", "", title, flags=re.IGNORECASE).strip(" :.-")
+    if not title:
+        return ""
+    if title.isupper() and len(title) > 6:
+        words = title.split()
+        # Giữ nguyên từ viết tắt ngắn <= 5 ký tự trong ngoặc hoặc toàn hoa như BHYT, CCCD, VNeID
+        formatted = []
+        for idx, w in enumerate(words):
+            stripped = w.strip("(),.-/")
+            if stripped in ("BHYT", "BHXH", "CCCD", "CMND", "GPLX", "VSSID", "VNEID"):
+                formatted.append(w)
+            elif idx == 0:
+                formatted.append(w.capitalize())
+            else:
+                formatted.append(w.lower())
+        title = " ".join(formatted)
+    return title[:1].upper() + title[1:] if title else ""
+
+
+def _format_doc_procedure_title(doc: Optional[Any], src: str) -> str:
+    """Suy ra tên hiển thị của thủ tục từ legacy stem hoặc metadata tài liệu."""
+    src_lower = (src or "").lower()
+    if isinstance(doc, dict):
+        meta = doc.get("metadata", doc)
+    else:
+        meta = getattr(doc, "metadata", None) if doc is not None else None
+    proc_title_raw = str(meta.get("procedure_title", "") or "") if isinstance(meta, dict) else ""
+
+    probe = f"{src_lower} {proc_title_raw.lower()}"
+    for needle, canon in _LEGACY_SOURCE_TITLE_MAP:
+        if needle in probe:
+            return canon
+
+    if proc_title_raw:
+        cleaned = _clean_procedure_title(proc_title_raw)
+        if cleaned:
+            return cleaned
+
+    if doc is not None:
+        content = str(getattr(doc, "page_content", "") or "")
+        m = re.search(r"\[THỦ TỤC:\s*([^\]]+)\]", content)
+        if m:
+            cleaned = _clean_procedure_title(m.group(1))
+            if cleaned:
+                return cleaned
+
+    stem = re.sub(r"\.[^.]+$", "", src.rsplit("/", 1)[-1].rsplit("\\", 1)[-1])
+    stem = re.sub(r"^(?:thu_tuc_|huong_dan_|quy_dinh_)", "", stem.lower())
+    tokens = [t for t in stem.split("_") if t]
+    if tokens:
+        words = [_VIET_STEM_WORDS.get(t, t) for t in tokens]
+        words[0] = words[0][:1].upper() + words[0][1:]
+        return " ".join(words)
+    return src
+
+
+def _extract_dynamic_aliases(proc_title: str, source_file: str) -> List[str]:
+    """Sinh các cụm từ khóa nhận diện thủ tục mới từ tiêu đề và tên file trong KB."""
+    aliases: List[str] = []
+    cleaned = _clean_procedure_title(proc_title)
+    if cleaned:
+        cl_lower = cleaned.lower()
+        aliases.append(cl_lower)
+        # Bỏ phần trong ngoặc đơn và tách thành các cụm con có nghĩa (>= 2 từ)
+        no_parens = re.sub(r"\([^)]*\)", "", cl_lower).strip()
+        if no_parens and no_parens != cl_lower:
+            aliases.append(no_parens)
+        for seg in re.split(r"[,;/]", no_parens):
+            seg = seg.strip()
+            if len(seg.split()) >= 2:
+                aliases.append(seg)
+            # Cắt tiền tố hành động phổ biến để khớp câu nói tự nhiên (vd: "đăng ký thành lập hộ kinh doanh" -> "hộ kinh doanh")
+            core = re.sub(
+                r"^(?:thủ\s+tục\s+|đăng\s+ký\s+|cấp\s+lại\s*,?\s*cấp\s+đổi\s+|cấp\s+lại\s+|cấp\s+đổi\s+|cấp\s+|thành\s+lập\s+|gia\s+hạn\s+)+",
+                "",
+                seg,
+                flags=re.IGNORECASE,
+            ).strip()
+            if len(core.split()) >= 2:
+                aliases.append(core)
+                core_words = core.split()
+                if len(core_words) >= 5:
+                    for n_words in (3, 4):
+                        prefix_phrase = " ".join(core_words[:n_words])
+                        if core_words[n_words - 1] not in ("của", "về", "cho", "và", "tại", "trong", "nhà"):
+                            aliases.append(prefix_phrase)
+            # Bỏ từ phân loại "thẻ ", "sổ ", "giấy " (giữ nguyên "giấy phép", "giấy chứng nhận", "giấy xác nhận")
+            bare = re.sub(
+                r"^(?:thẻ|sổ|hồ\s+sơ|giấy(?!\s+(?:phép|chứng\s+nhận|xác\s+nhận|khai)))\s+",
+                "",
+                core,
+                flags=re.IGNORECASE,
+            ).strip()
+            if len(bare.split()) >= 2:
+                aliases.append(bare)
+
+        # Lấy từ viết tắt trong ngoặc đơn như (BHYT), (GPLX), (CCCD)
+        for acr in re.findall(r"\(([A-Za-z0-9]{3,10})\)", proc_title or ""):
+            aliases.append(acr.lower())
+
+    stem = re.sub(r"\.[^.]+$", "", (source_file or "").rsplit("/", 1)[-1].rsplit("\\", 1)[-1])
+    stem_clean = re.sub(r"^(?:thu_tuc_|huong_dan_|quy_dinh_)", "", stem.lower()).replace("_", " ").strip()
+    if len(stem_clean.split()) >= 2:
+        aliases.append(stem_clean)
+
+    dedup: List[str] = []
+    seen = set()
+    for a in aliases:
+        a = re.sub(r"\s+", " ", a).strip()
+        if a and a not in seen:
+            seen.add(a)
+            dedup.append(a)
+    return dedup
+
 
 class AmbiguityDetector:
     """Bộ phát hiện mơ hồ và điều phối câu hỏi làm rõ."""
@@ -101,14 +275,73 @@ class AmbiguityDetector:
             except Exception:
                 similarity_threshold = 0.70
         self.similarity_threshold = float(similarity_threshold)
+        self._dynamic_entity_patterns: List[Tuple[re.Pattern, str]] = []
+        self._registered_sources: set = set()
+        self._synced_store: bool = False
+
+    def register_procedures_from_docs(self, docs_or_metadatas: List[Any]) -> None:
+        """Tự động đăng ký các thực thể thủ tục từ danh sách Document/metadata trong KB."""
+        if not docs_or_metadatas:
+            return
+        added = False
+        for item in docs_or_metadatas:
+            meta = item.get("metadata", item) if isinstance(item, dict) else getattr(item, "metadata", None)
+            if not isinstance(meta, dict):
+                continue
+            src = str(meta.get("source_file", "") or meta.get("source", "")).strip()
+            proc_title = str(meta.get("procedure_title", "") or "").strip()
+            dedup_key = f"{src}|{proc_title}"
+            if not (src or proc_title) or dedup_key in self._registered_sources:
+                continue
+            self._registered_sources.add(dedup_key)
+
+            canon = _format_doc_procedure_title(item, src)
+            if not canon and proc_title:
+                canon = _clean_procedure_title(proc_title)
+            if not canon:
+                continue
+
+            for alias in _extract_dynamic_aliases(proc_title or canon, src):
+                pat = re.compile(rf"\b{re.escape(alias)}\b", re.IGNORECASE)
+                self._dynamic_entity_patterns.append((pat, canon))
+                added = True
+
+        if added:
+            self._dynamic_entity_patterns.sort(key=lambda pair: len(pair[0].pattern), reverse=True)
+
+    def _ensure_dynamic_procedures_loaded(self) -> None:
+        """Nạp lười danh sách thủ tục thực tế từ vector_store.get() (an toàn với mock)."""
+        if self._synced_store or self.vector_store is None:
+            return
+        self._synced_store = True
+        get_fn = getattr(self.vector_store, "get", None)
+        if not callable(get_fn):
+            return
+        try:
+            raw = get_fn(include=["metadatas"])
+        except TypeError:
+            try:
+                raw = get_fn()
+            except Exception:
+                return
+        except Exception:
+            return
+
+        if isinstance(raw, dict) and isinstance(raw.get("metadatas"), list):
+            self.register_procedures_from_docs(raw["metadatas"])
 
     def extract_procedure_entity(self, text: str) -> Optional[str]:
         """Trích xuất thực thể thủ tục cụ thể nếu có trong câu hỏi."""
         if not text:
             return None
         text_lower = text.lower()
-        for pattern, canon_name in SPECIFIC_PROCEDURE_ENTITIES:
-            if re.search(pattern, text_lower):
+        for compiled_pat, canon_name in _COMPILED_PROCEDURE_ENTITIES:
+            if compiled_pat.search(text_lower):
+                return canon_name
+
+        self._ensure_dynamic_procedures_loaded()
+        for compiled_pat, canon_name in self._dynamic_entity_patterns:
+            if compiled_pat.search(text_lower):
                 return canon_name
         return None
 
@@ -136,8 +369,8 @@ class AmbiguityDetector:
             return AmbiguityResult(is_ambiguous=False)
 
         # 3. Quét các mẫu câu mơ hồ kinh điển
-        for pattern, amb_type, clarification_text, options in AMBIGUOUS_PATTERNS:
-            if re.search(pattern, q_lower):
+        for compiled_pat, amb_type, clarification_text, options in _COMPILED_AMBIGUOUS_PATTERNS:
+            if compiled_pat.search(q_lower):
                 return AmbiguityResult(
                     is_ambiguous=True,
                     ambiguity_type=amb_type,
@@ -149,8 +382,8 @@ class AmbiguityDetector:
         # 4. Kiểm tra các câu hỏi ngắn (<= 6 từ) chứa từ khóa chỉ định mơ hồ
         words = q_lower.split()
         if len(words) <= 6:
-            has_demonstrative = any(w in q_lower for w in ["cái này", "cái đó", "thủ tục này", "làm này"])
-            has_action = any(w in q_lower for w in ["bao nhiêu", "làm sao", "ở đâu", "thế nào", "cần gì"])
+            has_demonstrative = any(w in q_lower for w in _DEMONSTRATIVE_AMBIG_WORDS)
+            has_action = any(w in q_lower for w in _ACTION_AMBIG_WORDS)
             if has_demonstrative and has_action:
                 return AmbiguityResult(
                     is_ambiguous=True,
@@ -182,13 +415,16 @@ class AmbiguityDetector:
         if not docs_with_scores or len(docs_with_scores) < 2:
             return AmbiguityResult(is_ambiguous=False)
 
-        # Lấy danh sách tên file nguồn từ metadata
-        sources = []
+        # Lấy danh sách tên file nguồn và đại diện Document từ metadata
+        sources: List[str] = []
+        source_docs: Dict[str, Any] = {}
         scores = []
         for doc, score in docs_with_scores:
-            src = str(doc.metadata.get("source_file", "") or doc.metadata.get("source", ""))
-            if src and src not in sources:
+            meta = getattr(doc, "metadata", None) or {}
+            src = str(meta.get("source_file", "") or meta.get("source", ""))
+            if src and src not in source_docs:
                 sources.append(src)
+                source_docs[src] = doc
             scores.append(score)
 
         # Nếu top 2-3 tài liệu thuộc >= 2 tệp luật khác nhau và điểm nằm trong vùng lưỡng lự [0.35, similarity_threshold)
@@ -200,37 +436,9 @@ class AmbiguityDetector:
             if score_diff < 0.08:
                 options = []
                 for src in sources[:3]:
-                    src_lower = src.lower()
-                    if "can_cuoc" in src_lower or "căn cước" in src_lower:
-                        if "Thẻ Căn cước" not in options:
-                            options.append("Thẻ Căn cước")
-                    elif "tam_tru" in src_lower or "tạm trú" in src_lower:
-                        if "Đăng ký Tạm trú" not in options:
-                            options.append("Đăng ký Tạm trú")
-                    elif "ket_hon" in src_lower or "kết hôn" in src_lower:
-                        if "Đăng ký Kết hôn" not in options:
-                            options.append("Đăng ký Kết hôn")
-                    elif "khai_sinh" in src_lower or "khai sinh" in src_lower:
-                        if "Đăng ký Khai sinh" not in options:
-                            options.append("Đăng ký Khai sinh")
-                    elif "khai_tu" in src_lower or "khai tử" in src_lower:
-                        if "Đăng ký Khai tử" not in options:
-                            options.append("Đăng ký Khai tử")
-                    elif "thuong_tru" in src_lower or "thường trú" in src_lower:
-                        if "Đăng ký Thường trú" not in options:
-                            options.append("Đăng ký Thường trú")
-                    elif "ho_chieu" in src_lower or "hộ chiếu" in src_lower:
-                        if "Cấp Hộ chiếu" not in options:
-                            options.append("Cấp Hộ chiếu")
-                    elif "chung_thuc" in src_lower or "chứng thực" in src_lower:
-                        if "Chứng thực bản sao" not in options:
-                            options.append("Chứng thực bản sao")
-                    elif "hon_nhan" in src_lower or "độc thân" in src_lower:
-                        if "Xác nhận tình trạng hôn nhân" not in options:
-                            options.append("Xác nhận tình trạng hôn nhân")
-                    elif "lai_xe" in src_lower or "bằng lái" in src_lower or "gplx" in src_lower:
-                        if "Giấy phép lái xe" not in options:
-                            options.append("Giấy phép lái xe")
+                    title = _format_doc_procedure_title(source_docs.get(src), src)
+                    if title and title not in options:
+                        options.append(title)
                 if not options:
                     options = ["Thẻ Căn cước", "Đăng ký Tạm trú"]
 
@@ -297,23 +505,23 @@ class AmbiguityDetector:
         orig_lower = original_raw_query.lower()
         
         # 1. Nếu hỏi về chi phí / lệ phí
-        if any(w in orig_lower for w in ["tiền", "lệ phí", "phí"]):
+        if any(w in orig_lower for w in _RECONSTRUCT_FEE_KEYWORDS):
             return f"Lệ phí làm thủ tục {target_procedure} hết bao nhiêu tiền?"
             
         # 2. Nếu hỏi về thời hạn
-        if any(w in orig_lower for w in ["bao lâu", "mấy ngày", "thời hạn"]):
+        if any(w in orig_lower for w in _RECONSTRUCT_TIME_KEYWORDS):
             return f"Thời hạn giải quyết thủ tục {target_procedure} là bao lâu?"
             
         # 3. Nếu hỏi về hồ sơ / giấy tờ
-        if any(w in orig_lower for w in ["giấy tờ", "hồ sơ", "cần gì"]):
+        if any(w in orig_lower for w in _RECONSTRUCT_DOCS_KEYWORDS):
             return f"Hồ sơ và giấy tờ cần chuẩn bị cho thủ tục {target_procedure} gồm những gì?"
             
         # 4. Nếu hỏi về địa điểm nộp
-        if any(w in orig_lower for w in ["ở đâu", "chỗ nào", "nơi nộp"]):
+        if any(w in orig_lower for w in _RECONSTRUCT_LOC_KEYWORDS):
             return f"Địa điểm nộp hồ sơ thủ tục {target_procedure} ở đâu?"
             
         # 5. Mặc định ghép nối tự nhiên
-        clean_orig = re.sub(r"\b(cái này|cái đó|thủ tục này|hồ sơ này)\b", target_procedure, original_raw_query, flags=re.IGNORECASE)
+        clean_orig = _AMBIG_DEMONSTRATIVE_RE.sub(target_procedure, original_raw_query)
         if target_procedure.lower() not in clean_orig.lower():
             clean_orig = f"{clean_orig} (đối với thủ tục {target_procedure})"
         return clean_orig

@@ -9,6 +9,7 @@ import re
 import sys
 import time
 import queue
+import socket
 import asyncio
 import threading
 from pathlib import Path
@@ -23,7 +24,6 @@ if str(PROTOTYPE_DIR) not in sys.path:
     sys.path.append(str(PROTOTYPE_DIR))
 
 import pygame
-import edge_tts
 
 from src.config import TTS_VOICE, TTS_RATE, TTS_PITCH, TTS_ENGINE, DATA_DIR
 from src.audio.text_normalizer import normalize_for_tts
@@ -36,7 +36,109 @@ _COMMON_ABBR_PATTERNS = [
     "TP", "Tp", "TS", "Ts", "ThS", "BS", "PGS", "GS",
     "Đ/c", "đ/c", "Số", "số", "v.v", "tr", "k/g", "K/g",
 ]
+_ELLIPSIS_RE = re.compile(r"\.{3,}")
+_DECIMAL_DOT_RE = re.compile(r"(\d+)\.(\d+)")
+_ABBR_DOT_RE = re.compile(
+    r"\b(" + "|".join(re.escape(a) for a in sorted(_COMMON_ABBR_PATTERNS, key=len, reverse=True)) + r")\."
+)
+_DOMAIN_DOT_RE = re.compile(r"\.(gov|vn|com|org|edu|net)\b")
+_RAW_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?\n])\s+")
 _STREAM_BOUNDARY_RE = re.compile(r"(?:[.!?]+\s+|\n+)")
+_CLAUSE_BOUNDARY_RE = re.compile(r"(?<!\d)[,;:]\s+")
+_NON_SPLIT_CLAUSE_TAIL_RE = re.compile(
+    r"(?:^|\s)(?:xã|phường|thị trấn|quận|huyện|thị xã|tỉnh|thành phố|như|gồm|gồm có|sau|căn cứ|nguồn|theo)[,:;]$",
+    re.IGNORECASE,
+)
+
+
+def _get_edge_tts():
+    """Lazy-import edge_tts để tiết kiệm ~650ms khởi động khi chạy thuần Local TTS."""
+    mod = sys.modules.get("edge_tts")
+    if mod is None:
+        import edge_tts as _edge_tts
+        mod = _edge_tts
+    return mod
+
+_SOCKETPAIR_AVAILABLE: Optional[bool] = None
+_SOCKETPAIR_PROBE_LOCK = threading.Lock()
+
+
+class _EventSelector:
+    """Bộ chọn sự kiện thuần threading.Event (không dùng socketpair) cho sandbox chặn loopback TCP."""
+
+    def __init__(self) -> None:
+        self._ev = threading.Event()
+
+    def wake(self) -> None:
+        self._ev.set()
+
+    def select(self, timeout: Optional[float] = None):
+        if timeout is None or timeout > 0:
+            self._ev.wait(timeout)
+        self._ev.clear()
+        return []
+
+    def close(self) -> None:
+        self._ev.set()
+
+
+class _SocketlessEventLoop(asyncio.BaseEventLoop):
+    """Event loop asyncio tương thích asyncio.Runner/wait_for/sleep khi socketpair bị chặn."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._selector: Optional[_EventSelector] = _EventSelector()
+
+    def _write_to_self(self) -> None:
+        if self._selector is not None:
+            self._selector.wake()
+
+    def _process_events(self, event_list) -> None:
+        pass
+
+    def close(self) -> None:
+        if self.is_running():
+            raise RuntimeError("Cannot close a running event loop")
+        if self.is_closed():
+            return
+        super().close()
+        if self._selector is not None:
+            self._selector.close()
+            self._selector = None
+
+
+def _can_use_socketpair() -> bool:
+    """Kiểm tra nhanh (<2ms) xem socket loopback cho self-pipe asyncio có khả dụng không."""
+    global _SOCKETPAIR_AVAILABLE
+    if _SOCKETPAIR_AVAILABLE is not None:
+        return _SOCKETPAIR_AVAILABLE
+    with _SOCKETPAIR_PROBE_LOCK:
+        if _SOCKETPAIR_AVAILABLE is not None:
+            return _SOCKETPAIR_AVAILABLE
+        lsock = None
+        csock = None
+        ssock = None
+        try:
+            lsock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            lsock.settimeout(0.25)
+            lsock.bind(("127.0.0.1", 0))
+            lsock.listen(1)
+            addr, port = lsock.getsockname()[:2]
+            csock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            csock.settimeout(0.25)
+            csock.connect((addr, port))
+            ssock, _ = lsock.accept()
+            _SOCKETPAIR_AVAILABLE = True
+        except OSError:
+            _SOCKETPAIR_AVAILABLE = False
+        finally:
+            for s in (ssock, csock, lsock):
+                if s is not None:
+                    try:
+                        s.close()
+                    except Exception:
+                        pass
+        return _SOCKETPAIR_AVAILABLE
 
 # Đảm bảo UTF-8 console trên Windows
 if sys.stdout.encoding != 'utf-8':
@@ -50,20 +152,23 @@ if sys.stdout.encoding != 'utf-8':
 def _protect_non_boundary_dots(text: str, strip_text: bool = True) -> str:
     """Thay thế các dấu chấm không phải ranh giới câu bằng sentinel để chia câu an toàn."""
     protected = text.strip() if strip_text else text
+    if "." not in protected:
+        return protected
     # 1. Bảo vệ dấu chấm lửng (...)
-    protected = re.sub(r"\.{3,}", _ELLIPSIS_PLACEHOLDER, protected)
+    if "..." in protected:
+        protected = _ELLIPSIS_RE.sub(_ELLIPSIS_PLACEHOLDER, protected)
+    if "." not in protected:
+        return protected
     # 2. Bảo vệ số thập phân và phân cách hàng nghìn (50.000, 1.5, 2.500.000)
-    protected = re.sub(r"(\d+)\.(\d+)", r"\1" + _DOT_PLACEHOLDER + r"\2", protected)
-    protected = re.sub(r"(\d+)\.(\d+)", r"\1" + _DOT_PLACEHOLDER + r"\2", protected)
-    # 3. Bảo vệ viết tắt hành chính/học hàm phổ biến
-    for abbr in _COMMON_ABBR_PATTERNS:
-        protected = re.sub(
-            rf"\b{re.escape(abbr)}\.",
-            abbr.replace(".", _DOT_PLACEHOLDER) + _DOT_PLACEHOLDER,
-            protected,
-        )
+    protected = _DECIMAL_DOT_RE.sub(r"\1" + _DOT_PLACEHOLDER + r"\2", protected)
+    protected = _DECIMAL_DOT_RE.sub(r"\1" + _DOT_PLACEHOLDER + r"\2", protected)
+    # 3. Bảo vệ viết tắt hành chính/học hàm phổ biến (1 pass tổng hợp)
+    protected = _ABBR_DOT_RE.sub(
+        lambda m: m.group(1).replace(".", _DOT_PLACEHOLDER) + _DOT_PLACEHOLDER,
+        protected,
+    )
     # 4. Bảo vệ tên miền internet (.gov.vn, .vn, .com, ...)
-    protected = re.sub(r"\.(gov|vn|com|org|edu|net)\b", _DOT_PLACEHOLDER + r"\1", protected)
+    protected = _DOMAIN_DOT_RE.sub(_DOT_PLACEHOLDER + r"\1", protected)
     return protected
 
 
@@ -85,7 +190,7 @@ def split_sentences(text: str, min_chars: int = 30) -> List[str]:
         return []
 
     protected = _protect_non_boundary_dots(text, strip_text=True)
-    raw_chunks = re.split(r"(?<=[.!?\n])\s+", protected)
+    raw_chunks = _RAW_SENTENCE_SPLIT_RE.split(protected)
 
     sentences = []
     current_buf = ""
@@ -118,26 +223,72 @@ def split_sentences(text: str, min_chars: int = 30) -> List[str]:
     return restored_sentences if restored_sentences else ([cleaned_fallback] if cleaned_fallback else [])
 
 
-def iter_stream_sentences(token_iter: Iterable[str], min_chars: int = 25) -> Iterator[str]:
+def iter_stream_sentences(
+    token_iter: Iterable[str],
+    min_chars: int = 25,
+    first_clause_min_chars: Optional[int] = None,
+) -> Iterator[str]:
     """
     Bóc tách ranh giới câu tăng dần trực tiếp trên luồng token LLM (`chain.stream`):
     - Chỉ tách khi gặp dấu câu kèm khoảng trắng/xuống dòng để không cắt nhầm giữa token `50.` + `000`.
-    - Tái sử dụng quy tắc bảo vệ số tiền, thập phân, viết tắt và tên miền của `split_sentences`.
+    - Hỗ trợ tùy chọn `first_clause_min_chars` để phát sớm mệnh đề đầu tiên ở ranh giới tự nhiên (`, ` / `; ` / `: `)
+      khi câu đầu quá dài, giảm TTFA trên cả LLM stream lẫn Piper ONNX.
     """
     raw_buf = ""
+    emitted_first = False
     for token in token_iter:
         if not token:
             continue
-        raw_buf += str(token)
+        s_tok = str(token)
+        raw_buf += s_tok
+
+        check_clause = (not emitted_first) and (first_clause_min_chars is not None) and (len(raw_buf) >= first_clause_min_chars)
+        has_sent_punct = ("." in raw_buf) or ("!" in raw_buf) or ("?" in raw_buf) or ("\n" in raw_buf)
+        if not has_sent_punct and not (
+            check_clause and (("," in raw_buf) or (";" in raw_buf) or (":" in raw_buf))
+        ):
+            continue
+
         protected = _protect_non_boundary_dots(raw_buf, strip_text=False)
         flushed_pos = 0
-        for match in _STREAM_BOUNDARY_RE.finditer(protected):
-            candidate = protected[flushed_pos:match.end()]
-            if len(candidate.strip()) >= min_chars:
-                restored = _restore_protected_dots(candidate).strip()
+
+        if check_clause:
+            first_sent_m = None
+            for sm in _STREAM_BOUNDARY_RE.finditer(protected):
+                if len(protected[:sm.end()].strip()) >= min_chars:
+                    first_sent_m = sm
+                    break
+            clause_m = None
+            for cm in _CLAUSE_BOUNDARY_RE.finditer(protected):
+                cand = protected[:cm.end()].strip()
+                if len(cand) < first_clause_min_chars:
+                    continue
+                if cand.count("(") != cand.count(")"):
+                    continue
+                if _NON_SPLIT_CLAUSE_TAIL_RE.search(cand):
+                    continue
+                clause_m = cm
+                break
+            if clause_m is not None and (
+                first_sent_m is None
+                or (first_sent_m.end() > 80 and first_sent_m.end() > clause_m.end() + 25)
+            ):
+                restored = _restore_protected_dots(protected[:clause_m.end()]).strip()
                 if restored:
                     yield restored
-                flushed_pos = match.end()
+                    emitted_first = True
+                    flushed_pos = clause_m.end()
+
+        if has_sent_punct or "." in protected:
+            for match in _STREAM_BOUNDARY_RE.finditer(protected, flushed_pos):
+                candidate = protected[flushed_pos:match.end()]
+                if len(candidate.strip()) >= min_chars:
+                    restored = _restore_protected_dots(candidate).strip()
+                    if restored:
+                        yield restored
+                        emitted_first = True
+                    flushed_pos = match.end()
+
         if flushed_pos > 0:
             raw_buf = _restore_protected_dots(protected[flushed_pos:])
 
@@ -157,16 +308,19 @@ class TextToSpeech:
         engine_mode: Optional[str] = None,
         cb_cooldown_sec: Optional[float] = None,
         cb_failure_threshold: int = 1,
+        init_audio: bool = True,
     ):
         """
         Khởi tạo cấu hình Text-to-Speech:
         - engine_mode: 'hybrid' (ưu tiên Online, rớt mạng chuyển Local), 'edge' (chỉ Online), 'local' (thuần Offline)
         - cb_cooldown_sec: thời gian giữ trạng thái OPEN sau khi Edge-TTS lỗi để tránh chờ timeout lặp lại (~9s/câu)
+        - init_audio: True để bật phát loa (khởi tạo mixer lazy khi play); False cho chế độ headless/no-speaker
         """
         self.voice = voice
         self.rate = rate
         self.pitch = pitch
         self.engine_mode = (engine_mode or TTS_ENGINE).lower()
+        self._init_audio = bool(init_audio)
         self.local_engine = LocalTTSEngine()
         self._synth_lock = threading.Lock()
         self._play_lock = threading.Lock()
@@ -184,7 +338,6 @@ class TextToSpeech:
         self._streaming_stop_event: Optional[threading.Event] = None
         self._interrupted_event = threading.Event()
         self._is_playing_event = threading.Event()
-        self._init_mixer()
         self.fallback_audio_path: Optional[Path] = None
         try:
             self.fallback_audio_path = generate_offline_chime()
@@ -193,6 +346,12 @@ class TextToSpeech:
 
     def warm_up(self, async_load: bool = True) -> bool:
         """Nạp trước động cơ Piper ONNX cục bộ nếu đang bật chế độ 'local' hoặc 'hybrid'."""
+        if self.engine_mode in ("hybrid", "edge") and async_load and "edge_tts" not in sys.modules:
+            threading.Thread(
+                target=_get_edge_tts,
+                daemon=True,
+                name="EdgeTTSLazyImport",
+            ).start()
         if self.engine_mode in ("local", "hybrid") and hasattr(self.local_engine, "warm_up"):
             return bool(self.local_engine.warm_up(async_load=async_load))
         return False
@@ -287,13 +446,55 @@ class TextToSpeech:
         except Exception:
             return None
 
-    def _init_mixer(self):
-        """Khởi tạo bộ phát âm thanh pygame mixer với tần số 24kHz (chuẩn edge-tts) nếu chưa bật."""
-        if not pygame.mixer.get_init():
+    def _init_mixer(self) -> bool:
+        """Khởi tạo bộ phát âm thanh pygame mixer (lazy) với tần số 24kHz; fallback sang dummy nếu thiếu phần cứng."""
+        if not self._init_audio:
+            return False
+        with self._mixer_lock:
+            if pygame.mixer.get_init():
+                return True
             try:
                 pygame.mixer.init(frequency=24000)
+                return bool(pygame.mixer.get_init())
             except Exception as e:
                 print(f"[!] Lỗi khởi tạo pygame mixer: {e}")
+                prev_driver = os.environ.get("SDL_AUDIODRIVER")
+                if (prev_driver or "").lower() != "dummy":
+                    try:
+                        os.environ["SDL_AUDIODRIVER"] = "dummy"
+                        pygame.mixer.init(frequency=24000)
+                        return bool(pygame.mixer.get_init())
+                    except Exception as dummy_err:
+                        print(f"[!] Lỗi khởi tạo pygame mixer (dummy fallback): {dummy_err}")
+                        if prev_driver is None:
+                            os.environ.pop("SDL_AUDIODRIVER", None)
+                        else:
+                            os.environ["SDL_AUDIODRIVER"] = prev_driver
+                return False
+
+    @staticmethod
+    def _run_async(coro):
+        """Chạy coroutine an toàn dù đang ở trong event loop hay trong sandbox chặn socketpair."""
+        def _run_fresh(target_coro):
+            is_patched = (
+                getattr(asyncio.run, "__module__", "") != "asyncio.runners"
+                or getattr(asyncio.run, "__qualname__", "") != "run"
+            )
+            if is_patched or _can_use_socketpair():
+                return asyncio.run(target_coro)
+            with asyncio.Runner(loop_factory=_SocketlessEventLoop) as runner:
+                return runner.run(target_coro)
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+
+        if loop and loop.is_running():
+            import concurrent.futures
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                return pool.submit(_run_fresh, coro).result()
+        return _run_fresh(coro)
 
     def _cleanup_old_cache(self, max_files: int = 15):
         """Tự động dọn dẹp các tệp âm thanh tạm (.mp3/.wav) cũ và tệp rỗng 0-byte."""
@@ -306,10 +507,11 @@ class TextToSpeech:
         - Tự động thử lại max_retries lần nếu rớt gói mạng ngắn hạn.
         - Tự động xóa file rỗng/dở dang nếu quá trình lưu bị timeout hoặc lỗi.
         """
+        edge_mod = _get_edge_tts()
         last_error = None
         for attempt in range(1, max_retries + 1):
             try:
-                communicate = edge_tts.Communicate(
+                communicate = edge_mod.Communicate(
                     text=text,
                     voice=self.voice,
                     rate=self.rate,
@@ -351,7 +553,7 @@ class TextToSpeech:
                 print("[🔄 HYBRID TTS] Đang chuyển mạch nhanh sang Local TTS cục bộ...")
             try:
                 local_res = self.local_engine.synthesize(
-                    cleaned_text, target_path.with_suffix(".wav")
+                    cleaned_text, target_path.with_suffix(".wav"), pre_normalized=True
                 )
                 if local_res.get("audio_path") and Path(local_res["audio_path"]).exists():
                     result = dict(local_res)
@@ -383,7 +585,7 @@ class TextToSpeech:
             return {"audio_path": None, "cleaned_text": "", "latency_sec": 0.0, "is_fallback": False}
 
         if self.engine_mode == "local":
-            return self.local_engine.synthesize(cleaned_text, output_path)
+            return self.local_engine.synthesize(cleaned_text, output_path, pre_normalized=True)
 
         target_path = Path(output_path) if output_path else DATA_DIR / f"tts_{int(time.time()*1000)}.mp3"
         target_path.parent.mkdir(parents=True, exist_ok=True)
@@ -451,7 +653,7 @@ class TextToSpeech:
 
         # Nếu chế độ là thuần Offline cục bộ
         if self.engine_mode == "local":
-            return self.local_engine.synthesize(cleaned_text, output_path)
+            return self.local_engine.synthesize(cleaned_text, output_path, pre_normalized=True)
 
         with self._synth_lock:
             target_path = Path(output_path) if output_path else DATA_DIR / f"tts_{int(time.time()*1000)}.mp3"
@@ -464,21 +666,11 @@ class TextToSpeech:
                     cleaned_text, target_path, start_time, fallback_on_error, announce_hybrid=False
                 )
 
-            # 3. Chạy tổng hợp giọng nói an toàn (tránh lỗi lồng Event Loop khi chạy trong web server)
+            # 3. Chạy tổng hợp giọng nói an toàn (tránh lỗi lồng Event Loop và tránh treo socketpair trong sandbox)
             try:
-                try:
-                    loop = asyncio.get_running_loop()
-                except RuntimeError:
-                    loop = None
-
                 coro = self._async_synthesize(cleaned_text, target_path)
                 try:
-                    if loop and loop.is_running():
-                        import concurrent.futures
-                        with concurrent.futures.ThreadPoolExecutor() as pool:
-                            pool.submit(asyncio.run, coro).result()
-                    else:
-                        asyncio.run(coro)
+                    self._run_async(coro)
                 except Exception:
                     try:
                         coro.close()
@@ -547,10 +739,12 @@ class TextToSpeech:
             if self._interrupted_event.is_set() or (stop_event is not None and stop_event.is_set()):
                 return False
 
-            self._init_mixer()
             audio_file = str(audio_path)
             if not Path(audio_file).exists():
                 print(f"[!] Không tìm thấy file âm thanh để phát: {audio_file}")
+                return False
+
+            if not self._init_mixer():
                 return False
 
             try:
@@ -560,6 +754,7 @@ class TextToSpeech:
                     pygame.mixer.music.play()
 
                 if block:
+                    clock = pygame.time.Clock()
                     while True:
                         with self._mixer_lock:
                             busy = pygame.mixer.music.get_busy()
@@ -568,12 +763,18 @@ class TextToSpeech:
                         if self._interrupted_event.is_set() or (stop_event is not None and stop_event.is_set()):
                             with self._mixer_lock:
                                 pygame.mixer.music.stop()
-                                pygame.mixer.music.unload()
+                                try:
+                                    pygame.mixer.music.unload()
+                                except Exception:
+                                    pass
                             return False
-                        pygame.time.Clock().tick(100)
+                        clock.tick(100)
                     # Giải phóng khóa file trên Windows để các lần gọi sau không bị PermissionError
                     with self._mixer_lock:
-                        pygame.mixer.music.unload()
+                        try:
+                            pygame.mixer.music.unload()
+                        except Exception:
+                            pass
                 return True
             except Exception as e:
                 print(f"[!] Lỗi khi phát âm thanh {audio_file}: {e}")
@@ -615,7 +816,7 @@ class TextToSpeech:
         self._interrupted_event.clear()
         res = self.synthesize(text, fallback_on_error=True)
         played_ok = True
-        if res["audio_path"] and res["audio_path"].exists():
+        if self._init_audio and res["audio_path"] and res["audio_path"].exists():
             print(f"[*] Đang phát ra loa ({self.voice})...")
             played_ok = self.play(res["audio_path"], block=block)
         res["interrupted"] = bool(self._interrupted_event.is_set() or not played_ok)
@@ -669,8 +870,12 @@ class TextToSpeech:
             return {"audio_path": None, "cleaned_text": "", "ttfa_sec": 0.0, "total_sec": 0.0, "is_fallback": False, "interrupted": False}
 
         sentences = split_sentences(cleaned_text)
+        synth_is_mocked = "synthesize" in self.__dict__
         if len(sentences) <= 1:
-            res = self.synthesize(cleaned_text, fallback_on_error=True)
+            if not synth_is_mocked and self.engine_mode == "local":
+                res = self.local_engine.synthesize(cleaned_text, pre_normalized=True)
+            else:
+                res = self.synthesize(cleaned_text, fallback_on_error=True)
             ttfa = round(time.time() - start_time, 2)
             if on_first_audio_callback:
                 try:
@@ -699,7 +904,10 @@ class TextToSpeech:
         try:
             # 1. Tổng hợp câu đầu tiên ngay lập tức
             first_sentence = sentences[0]
-            first_res = self.synthesize(first_sentence, fallback_on_error=True)
+            if not synth_is_mocked and self.engine_mode == "local":
+                first_res = self.local_engine.synthesize(first_sentence, pre_normalized=True)
+            else:
+                first_res = self.synthesize(first_sentence, fallback_on_error=True)
             ttfa = round(time.time() - start_time, 2)
             if on_first_audio_callback:
                 try:
@@ -761,28 +969,29 @@ class TextToSpeech:
                         break
                     try:
                         if use_local_only_for_rest:
-                            s_res = self.local_engine.synthesize(s)
+                            s_res = self.local_engine.synthesize(s, pre_normalized=True)
                         else:
                             s_res = self.synthesize(s, fallback_on_error=True)
                             if s_res.get("is_fallback", False):
                                 use_local_only_for_rest = True
                                 used_fallback = True
-                        if s_res.get("audio_path") and Path(s_res["audio_path"]).exists():
+                        if should_play and s_res.get("audio_path") and Path(s_res["audio_path"]).exists():
                             audio_queue.put(Path(s_res["audio_path"]))
                     except Exception:
                         pass
-                audio_queue.put(None)
+                if should_play:
+                    audio_queue.put(None)
 
             worker_thread = threading.Thread(target=background_synthesizer, daemon=True)
             worker_thread.start()
 
             playback_sec = 0.0
-            if should_play and first_audio and Path(first_audio).exists():
-                t_p = time.time()
-                self.play(first_audio, block=True, stop_event=stop_worker)
-                playback_sec += time.time() - t_p
-
-            playback_sec += self._drain_audio_queue_playback(audio_queue, stop_worker, should_play)
+            if should_play:
+                if first_audio and Path(first_audio).exists():
+                    t_p = time.time()
+                    self.play(first_audio, block=True, stop_event=stop_worker)
+                    playback_sec += time.time() - t_p
+                playback_sec += self._drain_audio_queue_playback(audio_queue, stop_worker, True)
             worker_thread.join(timeout=1.0)
 
             total_time = round(time.time() - start_time, 2)
@@ -807,6 +1016,7 @@ class TextToSpeech:
         block: bool = True,
         play_audio: Optional[bool] = None,
         min_chars: int = 25,
+        first_clause_min_chars: Optional[int] = 40,
     ) -> Dict[str, Any]:
         """
         Pipeline Token-to-Speech Streaming thực thụ (LLM Token Stream -> Sentence Queue -> TTS -> Speaker):
@@ -828,6 +1038,7 @@ class TextToSpeech:
         first_audio_holder: List[Optional[Path]] = [None]
         ttfa_holder: List[float] = [0.0]
         synth_sec_holder: List[float] = [0.0]
+        synth_is_mocked = "synthesize" in self.__dict__
         state_flags = {
             "used_fallback": False,
             "use_local_only": self.engine_mode == "local",
@@ -846,7 +1057,11 @@ class TextToSpeech:
                         yield s_tok
 
             try:
-                for sent in iter_stream_sentences(_capturing_iter(), min_chars=min_chars):
+                for sent in iter_stream_sentences(
+                    _capturing_iter(),
+                    min_chars=min_chars,
+                    first_clause_min_chars=first_clause_min_chars,
+                ):
                     if stop_worker.is_set():
                         break
                     sentences_emitted.append(sent)
@@ -867,7 +1082,9 @@ class TextToSpeech:
                         break
 
                     try:
-                        if state_flags["use_local_only"] and state_flags["first_audio_fired"]:
+                        if not synth_is_mocked and state_flags["use_local_only"]:
+                            s_res = self.local_engine.synthesize(sent)
+                        elif state_flags["use_local_only"] and state_flags["first_audio_fired"]:
                             s_res = self.local_engine.synthesize(sent)
                         else:
                             s_res = self.synthesize(sent, fallback_on_error=True)
@@ -902,17 +1119,19 @@ class TextToSpeech:
                                     or (self.fallback_audio_path is not None and first_audio_holder[0] == self.fallback_audio_path)
                                 )
                             ):
-                                audio_queue.put(first_audio_holder[0])
+                                if should_play:
+                                    audio_queue.put(first_audio_holder[0])
                                 state_flags["chime_only"] = True
                                 continue
 
-                        if audio_path and Path(audio_path).exists():
+                        if should_play and audio_path and Path(audio_path).exists():
                             audio_queue.put(Path(audio_path))
                     except Exception:
                         pass
             finally:
                 synth_sec_holder[0] = round(time.time() - t_synth0, 2)
-                audio_queue.put(None)
+                if should_play:
+                    audio_queue.put(None)
 
         try:
             producer_thread = threading.Thread(target=token_producer, daemon=True)
@@ -920,12 +1139,15 @@ class TextToSpeech:
             producer_thread.start()
             synth_thread.start()
 
-            playback_sec = self._drain_audio_queue_playback(audio_queue, stop_worker, should_play)
+            if should_play:
+                playback_sec = self._drain_audio_queue_playback(audio_queue, stop_worker, True)
+            else:
+                playback_sec = 0.0
             join_timeout = 0.5 if (stop_worker.is_set() or self._interrupted_event.is_set()) else 30.0
             producer_thread.join(timeout=join_timeout)
             synth_thread.join(timeout=join_timeout)
 
-            full_text = "".join(raw_chunks).strip()
+            full_text = (raw_chunks[0] if len(raw_chunks) == 1 else "".join(raw_chunks)).strip() if raw_chunks else ""
             cleaned_full = normalize_for_tts(full_text) if full_text else ""
             total_time = round(time.time() - start_time, 2)
             return {

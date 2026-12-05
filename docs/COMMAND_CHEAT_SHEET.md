@@ -75,14 +75,14 @@ python src/rag/ingest.py
 
 ### 1.3. Chạy các Bộ Kiểm thử Tự động Chuẩn hóa (Unittest Suites)
 
-Toàn bộ hệ thống kiểm thử đã được chuẩn hóa sang thư viện tiêu chuẩn `unittest` của Python, hiện gồm **179 ca kiểm thử tự động trên 23 module** (`178 pass, 1 expected failure`):
+Toàn bộ hệ thống kiểm thử đã được chuẩn hóa sang thư viện tiêu chuẩn `unittest` của Python, hiện gồm **209 ca kiểm thử tự động trên 24 module** (`208 pass, 1 expected failure`):
 
 ```powershell
-# Chạy toàn bộ 179 ca kiểm thử tự động của 23 module (178 PASS / 1 Expected Failure)
+# Chạy toàn bộ 209 ca kiểm thử tự động của 24 module (208 PASS / 1 Expected Failure)
 python -m unittest discover -s tests
 ```
 
-#### Bảng Danh mục 23 Bộ Kiểm thử Toàn diện (179 Tests):
+#### Bảng Danh mục 24 Bộ Kiểm thử Toàn diện (209 Tests):
 | STT | Phân hệ kiểm thử | Lệnh thực thi chuyên biệt | Mục tiêu kiểm tra | Kết quả |
 | :---: | :--- | :--- | :--- | :---: |
 | **1** | **Chuẩn hóa Văn bản Tiếng Việt** | `python -m unittest tests/test_text_normalizer.py` | Tẩy Markdown, bảo vệ số tiền (`50.000 đồng`), ngày tháng, viết tắt (`CCCD`, `VNeID`, `UBND`). | **8/8 PASS** |
@@ -97,18 +97,19 @@ python -m unittest discover -s tests
 | **10** | **Tích hợp Toàn trình Hướng 2** | `python -m unittest tests/test_direction2_integration.py` | STT $\rightarrow$ Clarification (gồm high-score pass) $\rightarrow$ `AdministrativeRAG.query()` & Token-to-Speech. | **7/7 PASS** |
 | **11** | **Circuit Breaker Có Trí Nhớ** | `python -m unittest tests/test_circuit_breaker_conditions.py` | Mock `edge_tts.Communicate`, lag trần 9.3s, streaming Chime offline, đồng hồ `_now_monotonic()` & log `TimeoutError`. | **6/6 PASS** |
 | **12** | **Benchmark Bóc tách 20 Câu** | `python -m unittest tests/test_vietnamese_segmentation_benchmark.py` | Benchmark 20 câu hành chính công + ca biên (`""`, `"   "`, đa số thập phân, chấm lửng dài). | **2/2 PASS (20/20)** |
-| **13** | **Thu âm & Whisper STT** | `python -m unittest tests/test_audio_recorder_stt.py` | Peak normalization, padding 0.3s, `record_until_event` không đụng `stdin`, Faster-Whisper prompt. | **9/9 PASS** |
+| **13** | **Thu âm & Whisper STT** | `python -m unittest tests/test_audio_recorder_stt.py` | Peak normalization, padding 0.3s, `record_until_event` không đụng `stdin`, Whisper STT, `beam_size`/`warm_up`/`_transcribe_lock`. | **13/13 PASS** |
 | **14** | **Cầu nối Robot ROS 2 IPC** | `python -m unittest tests/test_ros2_ipc_bridge.py` | Action goal `NavigateToPose`, waypoint lookup, phanh khẩn cấp `/cmd_vel`, `/odom` $\omega_z$, `/battery_state`. | **8/8 PASS** |
 | **15** | **RAG Nâng cao & Token Stream** | `python -m unittest tests/test_rag_advanced.py` | Lọc ngưỡng, Contextual Header + căn cứ dòng 2, `hnsw:space=cosine`, `query_stream()`, Web Fallback. | **10/10 PASS** |
 | **16** | **Kiểm thử Phủ định & Giới hạn** | `python -m unittest tests/test_negative_and_stress.py` | Prompt Injection thuần, Stress 5.280 ký tự + `split_sentences`, `NaN`/`Inf` audio, Barge-in `<50ms` PASS, 1 xfail. | **7/7 PASS (1 xfail)** |
-| **17** | **Động cơ Local Offline TTS** | `python -m unittest tests/test_local_tts.py` | Local TTS trong `TemporaryDirectory`, siết Piper/SAPI không lọt chime, Hybrid + Chime fallback. | **7/7 PASS** |
-| **18** | **Runtime ROS 2 IPC & Voice Router** | `python -m unittest tests/test_ros2_bridge_runtime.py` | E2E WebSocket `<50ms`, khẩu lệnh trực tiếp, bù trừ $\omega_z$, Nav2 honesty & Voice Feedback. | **9/9 PASS** |
+| **17** | **Động cơ Local Offline TTS** | `python -m unittest tests/test_local_tts.py` | Local TTS trong `TemporaryDirectory`, siết Piper/SAPI không lọt chime, WAV Cache & Hybrid fallback. | **8/8 PASS** |
+| **18** | **Runtime ROS 2 IPC & Voice Router** | `python -m unittest tests/test_ros2_bridge_runtime.py` | E2E WS `<50ms`, Token Auth `401`, Single-`ros2`, WS fragmentation/cap/WSL, NLU guards & Nav2 sync. | **12/12 PASS** |
 | **19** | **Benchmark Tooling Tuần 5** | `python -m unittest tests/test_benchmark_week5_report.py` | Toán học thống kê mô tả, tương quan `request_id`, `map_xy` & báo cáo Tuần 5. | **4/4 PASS** |
 | **20** | **Node ROS 2 Bridge (Stubbed `rclpy`)** | `python -m unittest tests/test_ros2_bridge_node.py` | E-Stop 100 Hz, `twist_mux` + `/estop_lock`, hủy goal, cô lập `goal_id`, `server_is_ready()`. | **7/7 PASS** |
-| **21** | **Web Search Fallback (`Tavily`)** | `python -m unittest tests/test_web_search_rag.py` | Kiểm tra `api_key=""` & placeholder, ưu tiên domain `.gov.vn`, mở rộng toàn mạng, HTTP 401/429/timeout. | **4/4 PASS** |
+| **21** | **Web Search Fallback (`Tavily`)** | `python -m unittest tests/test_web_search_rag.py` | `TavilyWebSearch`, `BM25Lite`/Anaphora/Web Fallback hardening, RAG 3-tier Cache & `warm_up()`. | **11/11 PASS** |
 | **22** | **Pipeline & Vision Modules mở rộng** | `python -m unittest tests/test_pipeline_and_vision_modules.py` | Chọn làm rõ `"1"`, VQA/ROS/`cleanup`, `detector`, HUD `None`-safe, `camera`, `ws_client`, SLAM `0.19`/`-inf`. | **10/10 PASS** |
-| **23** | **Sprint 6, Audit & Tối ưu Hệ thống** | `python -m unittest tests/test_sprint6_enhancements.py` | `UnifiedLLMAdapter`, SQLite WAL, Proactive DST, Barge-in `<50ms`, Audit Regression & 5 Tối ưu (Prewarm/HUD/BM25/Kalman/Idle). | **23/23 PASS** |
-| — | **TỔNG HỢP TOÀN BỘ HỆ THỐNG** | `python -m unittest discover -s tests` | **19 suites non-asyncio (`150`) + 4 suites asyncio (`29`)** | **179/179 (1 xfail)** |
+| **23** | **Khởi động An toàn & Resilience** | `python -m unittest tests/test_startup_resilience.py` | Chống fatal khi khởi động mic/STT/YOLO/Vision/ROS/SQLite/HUD & cleanup `boot_pool`. | **10/10 PASS** |
+| **24** | **Sprint 6, Audit & Tối ưu Hệ thống** | `python -m unittest tests/test_sprint6_enhancements.py` | `UnifiedLLMAdapter`, SQLite WAL, Proactive DST, Barge-in `<50ms`, Audit Regression & 5 Tối ưu. | **28/28 PASS** |
+| — | **TỔNG HỢP TOÀN BỘ HỆ THỐNG** | `python -m unittest discover -s tests` | **20 suites non-asyncio (`176`) + 4 suites asyncio (`33`)** | **209/209 (1 xfail)** |
 
 ---
 

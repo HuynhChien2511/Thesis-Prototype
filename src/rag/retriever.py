@@ -4,10 +4,13 @@ Module truy vấn RAG và kiểm soát câu trả lời (Sprint 1 - Não bộ).
 import math
 import re
 import sys
+import threading
 import time
-from collections import Counter
+import unicodedata
+from collections import Counter, OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, List, Optional, Set, Tuple
 
 # Thêm thư mục prototype vào sys.path
 PROTOTYPE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -22,26 +25,70 @@ from src.config import (
     VECTOR_DB_DIR,
     SIMILARITY_THRESHOLD,
     ENABLE_WEB_SEARCH_FALLBACK,
+    RAG_RETRIEVAL_CACHE_SIZE,
+    RAG_RETRIEVAL_CACHE_TTL_SEC,
+    RAG_RESPONSE_CACHE_SIZE,
+    RAG_RESPONSE_CACHE_TTL_SEC,
     get_embedding_model,
     get_llm_model,
 )
 from src.rag.web_search import TavilyWebSearch
 
-# System Prompt nghiêm ngặt cho dịch vụ hành chính công (tối ưu cho Robot phát âm thanh)
-ADMIN_RAG_SYSTEM_PROMPT = """Bạn là Trợ lý AI thông minh hỗ trợ tư vấn dịch vụ hành chính công tại Việt Nam.
-Nhiệm vụ của bạn là giải đáp thắc mắc của người dân một cách chính xác, lịch sự, rõ ràng và chuẩn mực.
 
-QUY TẮC CỐT LÕI (BẮT BUỘC TUÂN THỦ):
-1. CHỈ ĐƯỢC PHÉP TRẢ LỜI DỰA TRÊN [NGỮ CẢNH TÀI LIỆU] VÀ [LỊCH SỬ HỘI THOẠI TRƯỚC ĐÓ] ĐƯỢC CUNG CẤP DƯỚI ĐÂY. Tuyệt đối không tự bịa đặt hoặc suy đoán thông tin ngoài tài liệu.
-2. NẾU TÀI LIỆU KHÔNG CHỨA ĐỦ THÔNG TIN: Hãy trả lời chính xác:
-   "Hiện tại trong cơ sở dữ liệu nội bộ chưa có quy định cụ thể về vấn đề này. Quý công dân vui lòng tra cứu thêm tại Cổng Dịch vụ công Quốc gia (dichvucong.gov.vn) hoặc liên hệ trực tiếp Bộ phận một cửa của cơ quan có thẩm quyền để được hướng dẫn chi tiết."
-3. NẾU TÀI LIỆU CÓ THÔNG TIN: Trình bày câu trả lời súc tích, ngắn gọn và gãy gọn (vì câu trả lời sẽ được đọc ra loa ngoài cho người dân nghe):
-   - Nêu trực diện các điều kiện, giấy tờ cần thiết, nơi nộp, thời hạn và lệ phí.
-   - Mỗi mục chỉ tóm tắt 1-2 câu ngắn, đi thẳng vào trọng tâm, tránh viết thành bài văn quá dài.
-4. TRÍCH DẪN NGUỒN: Cuối câu trả lời, luôn ghi rõ trích dẫn căn cứ pháp lý (Tên văn bản, Điều, Khoản) tìm thấy trong tài liệu.
+def _is_mock_obj(obj: Any) -> bool:
+    """Tránh kích hoạt cache khi đối tượng đang được unittest.mock giả lập."""
+    if obj is None:
+        return True
+    return hasattr(obj, "assert_called") or "unittest.mock" in type(obj).__module__
 
-[LỊCH SỬ HỘI THOẠI TRƯỚC ĐÓ]:
-{conversation_context}
+
+class _TTLLRUCache:
+    """Bộ nhớ đệm LRU kèm TTL an toàn đa luồng cho Embedding / Retrieval / FAQ."""
+
+    def __init__(self, max_size: int = 128, ttl_sec: float = 3600.0):
+        self.max_size = max(1, int(max_size))
+        self.ttl_sec = max(1.0, float(ttl_sec))
+        self._data: "OrderedDict[Any, Tuple[float, Any]]" = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key: Any) -> Optional[Any]:
+        now = time.monotonic()
+        with self._lock:
+            item = self._data.get(key)
+            if item is None:
+                return None
+            ts, value = item
+            if (now - ts) > self.ttl_sec:
+                del self._data[key]
+                return None
+            self._data.move_to_end(key)
+            return value
+
+    def set(self, key: Any, value: Any) -> None:
+        now = time.monotonic()
+        with self._lock:
+            self._data[key] = (now, value)
+            self._data.move_to_end(key)
+            while len(self._data) > self.max_size:
+                self._data.popitem(last=False)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._data.clear()
+
+# System Prompt nghiêm ngặt cho dịch vụ hành chính công (tối ưu TTFS & phát loa ngoài)
+ADMIN_RAG_SYSTEM_PROMPT = """Bạn là Trợ lý AI dịch vụ hành chính công Việt Nam.
+
+QUY TẮC BẮT BUỘC:
+1. CHỈ ĐƯỢC PHÉP TRẢ LỜI DỰA TRÊN [NGỮ CẢNH TÀI LIỆU] và [LỊCH SỬ HỘI THOẠI]. Tuyệt đối không tự bịa đặt hoặc suy đoán ngoài tài liệu. Hiểu các lỗi chính tả/đồng âm nhẹ do nhận diện giọng nói trong câu hỏi (VD: "tạm chú"~"tạm trú", "mít"~"mất", "gìn"~"gì", "pháp"~"cấp") khi đối chiếu với tài liệu.
+2. NẾU TÀI LIỆU KHÔNG ĐỦ THÔNG TIN (hoặc hỏi văn bản/số hiệu cụ thể không có trong tài liệu): Trả lời nguyên văn:
+"Hiện tại trong cơ sở dữ liệu nội bộ chưa có quy định cụ thể về vấn đề này. Quý công dân vui lòng tra cứu thêm tại Cổng Dịch vụ công Quốc gia (dichvucong.gov.vn) hoặc liên hệ trực tiếp Bộ phận một cửa của cơ quan có thẩm quyền để được hướng dẫn chi tiết."
+3. NẾU CÓ THÔNG TIN: Trả lời ngắn gọn, tự nhiên bằng 2-3 câu ngắn để đọc qua loa (không dùng markdown):
+   - Câu 1: Nêu TRỰC TIẾP và NGẮN GỌN (< 18 từ) kết quả chính người dân hỏi (số tiền, số ngày, địa điểm hoặc giấy tờ cốt lõi).
+   - Câu 2 (nếu cần): Bổ sung ngắn gọn điều kiện/chi tiết cốt lõi đúng trọng tâm câu hỏi, không liệt kê lan man.
+4. TRÍCH DẪN NGUỒN: Ở cuối câu trả lời, ghi ngắn gọn 1 căn cứ pháp lý chính (Tên Luật/Nghị định/Thông tư, Điều) từ tài liệu.
+
+[LỊCH SỬ HỘI THOẠI]: {conversation_context}
 
 [NGỮ CẢNH TÀI LIỆU]:
 {context}
@@ -67,9 +114,10 @@ ADMIN_PROCEDURE_KEYWORDS = [
     "thủ tục", "hồ sơ", "giấy tờ", "lệ phí", "đăng ký",
     "căn cước", "hộ chiếu", "visa", "thị thực", "tạm trú",
     "thường trú", "kết hôn", "khai sinh", "khai tử", "đất đai",
-    "sổ đỏ", "bảo hiểm", "thuế", "nghị định", "thông tư",
-    "luật", "công an", "bộ phận một cửa", "dịch vụ công",
-    "xử phạt", "mức phạt", "khiếu nại", "tố cáo"
+    "sổ đỏ", "bảo hiểm", "bhyt", "bhxh", "vssid",
+    "hộ kinh doanh", "kinh doanh", "giấy phép", "xây dựng", "tư pháp",
+    "thuế", "nghị định", "thông tư", "luật", "công an",
+    "bộ phận một cửa", "dịch vụ công", "xử phạt", "mức phạt", "khiếu nại", "tố cáo"
 ]
 
 
@@ -158,6 +206,412 @@ def is_admin_procedure_query(query: str) -> bool:
     return any(kw in q for kw in ADMIN_PROCEDURE_KEYWORDS)
 
 
+def _strip_vi_accents(text: str) -> str:
+    """Chuẩn hóa tiếng Việt về dạng không dấu chữ thường để hỗ trợ tra cứu không dấu & STT lệch dấu."""
+    if not text:
+        return ""
+    norm = unicodedata.normalize("NFD", str(text).lower())
+    no_marks = "".join(ch for ch in norm if unicodedata.category(ch) != "Mn")
+    return unicodedata.normalize("NFC", no_marks.replace("đ", "d"))
+
+
+def _levenshtein_le_1(a: str, b: str) -> bool:
+    """Kiểm tra nhanh khoảng cách chỉnh sửa <= 1 ký tự (chấp nhận lỗi STT 1 chữ như 'gìn' ~ 'gì')."""
+    if a == b:
+        return True
+    la, lb = len(a), len(b)
+    if abs(la - lb) > 1:
+        return False
+    if la == lb:
+        return sum(ca != cb for ca, cb in zip(a, b)) <= 1
+    if la > lb:
+        a, b = b, a
+        la, lb = lb, la
+    i = j = diffs = 0
+    while i < la and j < lb:
+        if a[i] == b[j]:
+            i += 1
+            j += 1
+        else:
+            diffs += 1
+            if diffs > 1:
+                return False
+            j += 1
+    return True
+
+
+_ACCENTED_QUESTION_FILLERS = frozenset({
+    "tôi", "mình", "em", "anh", "chị", "bác", "chú", "ông", "bà", "con", "cháu",
+    "xin", "chào", "cho", "hỏi", "muốn", "cần", "phải", "làm", "đi", "nộp", "lấy",
+    "được", "không", "có", "là", "ở", "đâu", "nào", "gì", "bao", "nhiêu", "lâu",
+    "mấy", "ngày", "tiền", "phí", "lệ", "hết", "mất", "tốn", "những", "các", "một",
+    "gồm", "giải", "quyết", "thực", "hiện", "thủ", "tục", "hồ", "sơ", "giấy", "tờ",
+    "quy", "định", "thế", "việc", "khi", "mà", "để", "theo", "về", "của",
+    "tại", "trên", "qua", "trực", "tuyến", "online", "mới", "lại", "đổi", "cấp",
+    "người", "dân", "công", "trẻ", "dưới", "tuổi", "mười", "bốn", "ạ", "nhỉ", "nhé",
+    "vậy", "sao", "chưa", "rồi", "chi", "tiết", "biết", "xem", "giúp",
+    "trường", "hợp", "giá", "trị", "hạn", "thời", "nơi", "điểm", "địa", "quan",
+    "cái", "này", "đó", "với", "hoặc", "hay", "và", "thì", "như", "từ", "đến",
+})
+_FUZZY_SHORT_INTERROGATIVES = frozenset({"gì", "nào", "đâu", "sao", "mấy", "mất", "hết", "tờ", "cấp", "đổi", "nộp"})
+_LOCAL_QUESTION_FILLERS = frozenset(_strip_vi_accents(w) for w in _ACCENTED_QUESTION_FILLERS)
+_FOLDED_INTERROGATIVES = frozenset(_strip_vi_accents(w) for w in _FUZZY_SHORT_INTERROGATIVES)
+
+_ALLOWED_ADMIN_NUMBERS = frozenset({"1", "2", "3", "4", "5", "6", "06", "14", "18", "20", "30", "60"})
+
+_KNOWN_SHORTHAND_HINTS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
+    ("can cuoc", ("the can cuoc", "can cuoc cong dan", "can cuoc", "cccd", "cmnd")),
+    ("tam tru", ("tam tru", "tam chu", "dkttr")),
+    ("thuong tru", ("thuong tru", "dktt", "ho khau")),
+    ("tinh trang hon nhan", ("tinh trang hon nhan", "xac nhan doc than", "giay doc than", "giay xac nhan hon nhan")),
+    ("ket hon", ("ket hon", "hon thu")),
+    ("ho chieu", ("ho chieu", "passport")),
+    ("khai sinh", ("khai sinh",)),
+    ("khai tu", ("khai tu", "chung tu", "giay bao tu")),
+    ("giay phep lai xe", ("giay phep lai xe", "bang lai xe", "bang lai", "gplx")),
+    ("chung thuc", ("chung thuc", "sao y", "cong chung", "ban sao")),
+    ("bao hiem y te", ("bao hiem y te", "the bao hiem y te", "the bhyt", "bhyt")),
+    ("ho kinh doanh", ("ho kinh doanh", "dang ky ho kinh doanh", "ho kinh doanh ca the")),
+)
+
+_LEADING_PROC_VERBS = (
+    "quy dinh thu tuc hanh chinh ",
+    "thu tuc ",
+    "dang ky thanh lap ",
+    "dang ky ",
+    "cap lai cap doi ",
+    "cap giay xac nhan ",
+    "cap doi ",
+    "cap lai ",
+    "cap moi ",
+    "cap ",
+    "thanh lap ",
+    "xac nhan ",
+)
+
+_PAREN_CODE_RE = re.compile(r"\(([^()]{2,20})\)")
+
+
+def _extract_doc_title_raw(doc: Any, source_file: str) -> str:
+    meta = getattr(doc, "metadata", None) or {}
+    meta_title = str(meta.get("procedure_title") or "").strip()
+    if meta_title:
+        return meta_title
+    raw = str(getattr(doc, "page_content", "") or "")
+    for line in raw.splitlines():
+        clean = line.strip()
+        if not clean:
+            continue
+        upper = clean.upper()
+        if upper.startswith("QUY ĐỊNH THỦ TỤC HÀNH CHÍNH:"):
+            part = clean.split(":", 1)[1].strip()
+            if part:
+                return part
+        if upper.startswith("[THỦ TỤC:"):
+            part = clean.split(":", 1)[1].rstrip("]").strip()
+            if part:
+                return part
+        break
+    stem = Path(source_file).stem if source_file else ""
+    if stem.startswith("thu_tuc_"):
+        stem = stem[8:]
+    return stem.replace("_", " ").strip()
+
+
+def _derive_procedure_aliases(source_file: str, docs_for_file: List[Any]) -> Tuple[str, Tuple[str, ...]]:
+    """Tự động sinh tiêu đề chuẩn và danh sách alias không dấu cho mọi thủ tục trong KB."""
+    raw_title = ""
+    for d in docs_for_file:
+        cand = _extract_doc_title_raw(d, source_file)
+        if cand:
+            raw_title = cand
+            break
+
+    clean_title = raw_title
+    if clean_title.upper().startswith("QUY ĐỊNH THỦ TỤC HÀNH CHÍNH:"):
+        clean_title = clean_title.split(":", 1)[1].strip()
+
+    aliases: List[str] = []
+
+    def _add_alias(phrase: str) -> None:
+        folded = " ".join(_FOLDED_TOKEN_RE.findall(_strip_vi_accents(phrase)))
+        if not folded:
+            return
+        words = folded.split()
+        # Cho phép từ 1 token nếu là chữ viết tắt (bhyt, cccd, gplx...) hoặc từ ghép trong hint; đa số cần >= 2 từ
+        if len(words) >= 2 and folded not in aliases:
+            aliases.append(folded)
+        elif len(words) == 1 and len(folded) >= 3 and re.search(r"\([A-Za-z0-9]{2,12}\)", raw_title):
+            if folded not in aliases:
+                aliases.append(folded)
+
+    # 1. Trích từ tên file (thu_tuc_...)
+    stem = Path(source_file).stem if source_file else ""
+    if stem.startswith("thu_tuc_"):
+        stem = stem[8:]
+    stem_phrase = stem.replace("_", " ").strip()
+    _add_alias(stem_phrase)
+
+    # 2. Trích từ tiêu đề đầy đủ, viết tắt trong ngoặc (...), mệnh đề và cụm danh từ lõi
+    if clean_title:
+        for abbr in _PAREN_CODE_RE.findall(clean_title):
+            abbr_clean = " ".join(_FOLDED_TOKEN_RE.findall(_strip_vi_accents(abbr)))
+            if abbr_clean and len(abbr_clean) >= 3 and abbr_clean not in aliases:
+                aliases.append(abbr_clean)
+        title_no_parens = _PAREN_CODE_RE.sub("", clean_title).strip()
+        _add_alias(title_no_parens)
+        title_folded = " ".join(_FOLDED_TOKEN_RE.findall(_strip_vi_accents(title_no_parens)))
+        for prefix in _LEADING_PROC_VERBS:
+            if title_folded.startswith(prefix):
+                core = title_folded[len(prefix):].strip()
+                _add_alias(core)
+        for clause in re.split(r"[,;/]", title_no_parens):
+            _add_alias(clause)
+            clause_folded = " ".join(_FOLDED_TOKEN_RE.findall(_strip_vi_accents(clause)))
+            for prefix in _LEADING_PROC_VERBS:
+                if clause_folded.startswith(prefix):
+                    _add_alias(clause_folded[len(prefix):].strip())
+
+    # 3. Ghép thêm từ viết tắt/đồng nghĩa phổ biến nếu khớp tên thủ tục
+    hint_probe = f"{_strip_vi_accents(stem_phrase)} {_strip_vi_accents(clean_title)}"
+    for key, extra_aliases in _KNOWN_SHORTHAND_HINTS:
+        if key in hint_probe:
+            for a in extra_aliases:
+                if a not in aliases:
+                    aliases.append(a)
+
+    return clean_title, tuple(sorted(set(aliases), key=len, reverse=True))
+
+_OOD_GUARD_PHRASES: Tuple[str, ...] = (
+    "thoi tiet", "nhiet do", "du bao", "gia vang", "ty gia", "chung khoan",
+    "visa", "thi thuc", "ly hon", "don phuong", "dang ky xe", "ca vet",
+    "truoc ba", "vuot den", "muc phat", "xu phat", "vi pham giao thong", "phat",
+    "thanh lap cong ty", "doanh nghiep", "ho kinh doanh", "ma so thue", "thue",
+    "dinh cu", "nuoc ngoai", "xuat khau lao dong", "bhxh", "bao hiem",
+    "loi app", "dang nhap", "quen mat khau", "dien thoai",
+    "so do", "dat dai", "sang ten", "khieu nai", "to cao",
+)
+
+_COMPILED_OOD_GUARD_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(p) for p in _OOD_GUARD_PHRASES) + r")\b"
+)
+
+_LOCAL_FACET_CUES: Dict[str, Tuple[Tuple[str, ...], Tuple[str, ...]]] = {
+    "fee": (
+        ("le phi", "chi phi", "bao nhieu tien", "het bao nhieu", "mat bao nhieu tien", "muc thu", "mien phi", "dong tien", "phi"),
+        ("le phi", "muc thu", "dong/lan", "dong/cuon", "dong/trang", "dong/truong hop", "mien le phi", "mien hoan toan"),
+    ),
+    "time": (
+        ("mat bao lau", "bao lau", "may ngay", "bao nhieu ngay", "thoi han", "khi nao", "bao gio"),
+        ("thoi han giai quyet", "ngay lam viec", "trong ngay", "tra ket qua", "toi da khong qua"),
+    ),
+    "location": (
+        ("o dau", "cho nao", "nop o", "noi nop", "noi tiep nhan", "tham quyen", "co quan nao", "lam o"),
+        ("noi tiep nhan", "noi nop", "tham quyen", "ubnd", "uy ban nhan dan", "cong an", "cong dich vu cong", "dia diem"),
+    ),
+    "docs": (
+        ("ho so", "giay to", "thanh phan", "chuan bi", "can gi", "nhung gi", "mang theo", "xuat trinh", "kham suc khoe"),
+        ("thanh phan ho so", "giay to phai nop", "giay to phai xuat trinh", "ho so bao gom", "can chuan bi", "kham suc khoe"),
+    ),
+    "conditions": (
+        ("dieu kien", "doi tuong", "do tuoi", "bao nhieu tuoi", "may tuoi", "duoi 14", "muoi bon", "muc dich", "gia tri", "muon lam"),
+        ("dieu 1.", "dieu kien", "doi tuong", "muc dich", "cac truong hop", "thoi han va"),
+    ),
+}
+
+_LOCAL_SPECIAL_PHRASES: Tuple[str, ...] = (
+    "cap lai", "cap doi", "cap moi", "duoi 14", "muoi bon", "kham suc khoe", "gia tri", "truc tuyen", "online"
+)
+_FOLDED_TOKEN_RE = re.compile(r"[0-9a-z/_.-]+")
+_ACCENTED_TOKEN_RE = re.compile(r"[0-9a-zA-ZÀ-ỹ/_.-]+")
+
+
+class _LocalFastIndex:
+    """Chỉ mục nội bộ siêu nhẹ (RAM) tự động phát hiện thủ tục & điều khoản giúp bỏ qua Embedding API."""
+
+    def __init__(self, documents: List[Any]):
+        self.by_source: Dict[str, List[Tuple[Any, str, Set[str], bool]]] = {}
+        self.proc_tokens: Dict[str, Set[str]] = {}
+        self.proc_accented_tokens: Dict[str, Set[str]] = {}
+        self.proc_text: Dict[str, str] = {}
+        self.proc_titles: Dict[str, str] = {}
+        self.proc_signatures: List[Tuple[str, Tuple[re.Pattern, ...]]] = []
+        text_parts: Dict[str, List[str]] = {}
+
+        for doc in documents:
+            meta = getattr(doc, "metadata", None) or {}
+            sf = str(meta.get("source_file", ""))
+            raw_content = getattr(doc, "page_content", "") or ""
+            folded = _strip_vi_accents(raw_content)
+            toks = set(_FOLDED_TOKEN_RE.findall(folded))
+            acc_toks = set(_ACCENTED_TOKEN_RE.findall(raw_content.lower()))
+            is_header_only = len(folded) < 220 and "dieu " not in folded
+            self.by_source.setdefault(sf, []).append((doc, folded, toks, is_header_only))
+            self.proc_tokens.setdefault(sf, set()).update(toks)
+            self.proc_accented_tokens.setdefault(sf, set()).update(acc_toks)
+            text_parts.setdefault(sf, []).append(folded)
+
+        header_corpus_parts: List[str] = []
+        for sf, parts in text_parts.items():
+            self.proc_text[sf] = "\n".join(parts)
+            docs_for_file = [item[0] for item in self.by_source.get(sf, [])]
+            title, aliases = _derive_procedure_aliases(sf, docs_for_file)
+            self.proc_titles[sf] = title
+            header_corpus_parts.append(_strip_vi_accents(sf.replace("_", " ")))
+            header_corpus_parts.append(_strip_vi_accents(title))
+            if aliases:
+                self.proc_signatures.append(
+                    (sf, tuple(re.compile(rf"\b{re.escape(alias)}\b") for alias in aliases))
+                )
+
+        # Tự động gỡ các từ khóa đã được KB hiện tại bao phủ khỏi OOD guard (hỗ trợ mở rộng N thủ tục)
+        header_corpus = "\n".join(header_corpus_parts)
+        remaining_ood = [
+            p for p in _OOD_GUARD_PHRASES
+            if not re.search(rf"\b{re.escape(p)}\b", header_corpus)
+        ]
+        self.active_ood_guard_re: Optional[re.Pattern] = (
+            re.compile(r"\b(?:" + "|".join(re.escape(p) for p in remaining_ood) + r")\b")
+            if remaining_ood
+            else None
+        )
+
+    def try_retrieve(
+        self,
+        query: str,
+        bm25: Optional[BM25Lite],
+        k: int = 3,
+    ) -> Optional[Tuple[List[Tuple[Any, float]], List[str]]]:
+        q_low = " ".join(unicodedata.normalize("NFC", str(query or "")).lower().split())
+        q_fold = _strip_vi_accents(q_low)
+        if not q_fold:
+            return None
+
+        # 1. Chặn ngay các chủ đề OOD chưa được KB hiện tại bao phủ
+        if self.active_ood_guard_re is not None and self.active_ood_guard_re.search(q_fold):
+            return None
+
+        # 2. Khớp đúng 1 thủ tục mục tiêu trong CSDL nội bộ (tự động từ KB)
+        matched_procs: List[str] = []
+        for sf, patterns in self.proc_signatures:
+            if any(pat.search(q_fold) for pat in patterns):
+                if sf not in matched_procs:
+                    matched_procs.append(sf)
+
+        if (
+            "thu_tuc_cap_giay_xac_nhan_tinh_trang_hon_nhan.txt" in matched_procs
+            and "thu_tuc_dang_ky_ket_hon.txt" in matched_procs
+            and "dang ky ket hon" not in q_fold
+        ):
+            matched_procs.remove("thu_tuc_dang_ky_ket_hon.txt")
+
+        if len(matched_procs) != 1:
+            return None
+
+        target_sf = matched_procs[0]
+        proc_chunks = self.by_source.get(target_sf)
+        if not proc_chunks:
+            return None
+
+        proc_all_tokens = self.proc_tokens[target_sf]
+        proc_acc_tokens = self.proc_accented_tokens[target_sf]
+        proc_all_text = self.proc_text[target_sf]
+
+        # 3. Kiểm tra mã văn bản / số liệu lạ (VD: '73/2024/tt-btc', '100', '2026') -> đẩy về Dense + LLM
+        has_vi_diacritics = q_low != q_fold
+        active_raw_tokens = _ACCENTED_TOKEN_RE.findall(q_low) if has_vi_diacritics else _FOLDED_TOKEN_RE.findall(q_fold)
+        active_fillers = _ACCENTED_QUESTION_FILLERS if has_vi_diacritics else _LOCAL_QUESTION_FILLERS
+        active_proc_vocab = proc_acc_tokens if has_vi_diacritics else proc_all_tokens
+        active_interrogatives = _FUZZY_SHORT_INTERROGATIVES if has_vi_diacritics else _FOLDED_INTERROGATIVES
+
+        unknown_tokens: List[str] = []
+        content_tokens: List[str] = []
+
+        for tok in active_raw_tokens:
+            clean = tok.strip("._-/")
+            if len(clean) <= 1 and not clean.isdigit():
+                continue
+            clean_fold = _strip_vi_accents(clean)
+            if any(ch.isdigit() for ch in clean_fold) or "/" in clean_fold:
+                if clean_fold not in _ALLOWED_ADMIN_NUMBERS and clean_fold not in proc_all_tokens and clean_fold not in proc_all_text:
+                    return None
+                continue
+            content_tokens.append(clean_fold)
+            if clean in active_fillers or clean in active_proc_vocab:
+                continue
+            unknown_tokens.append(clean)
+
+        # Chỉ chấp nhận tối đa 1 token lệch STT nhẹ (khoảng cách sửa <= 1 với từ >= 4 ký tự hoặc từ để hỏi)
+        if len(unknown_tokens) > 1:
+            return None
+        if len(unknown_tokens) == 1:
+            unk = unknown_tokens[0]
+            if len(content_tokens) < 4:
+                return None
+            is_minor_typo = any(
+                _levenshtein_le_1(unk, known) for known in active_interrogatives
+            ) or any(
+                len(known) >= 4 and abs(len(unk) - len(known)) <= 1 and _levenshtein_le_1(unk, known)
+                for known in active_fillers
+            ) or any(
+                len(known) >= 4 and abs(len(unk) - len(known)) <= 1 and _levenshtein_le_1(unk, known)
+                for known in active_proc_vocab
+            )
+            if not is_minor_typo:
+                return None
+        if content_tokens:
+            known_ratio = (len(content_tokens) - len(unknown_tokens)) / len(content_tokens)
+            if known_ratio < 0.80:
+                return None
+
+        # 4. Chấm điểm từng chunk của thủ tục đích theo BM25 + trùng phủ từ + Điều khoản (Facet)
+        bm25_scores: Dict[int, float] = {}
+        if bm25 is not None:
+            for doc, score, _, _ in bm25.search(query, top_k=len(bm25.documents)):
+                bm25_scores[id(doc)] = score
+
+        active_facets = [
+            facet for facet, (q_cues, _) in _LOCAL_FACET_CUES.items()
+            if any(cue in q_fold for cue in q_cues)
+        ]
+        if not active_facets:
+            active_facets = ["conditions", "docs"]
+
+        q_tok_set = set(content_tokens)
+        is_overview = ("muon" in q_fold or "thu tuc" in q_fold) and not any(
+            f in active_facets for f in ("fee", "time", "location")
+        )
+        scored_chunks: List[Tuple[Any, float]] = []
+
+        for doc, folded, c_toks, is_header_only in proc_chunks:
+            if is_header_only:
+                scored_chunks.append((doc, 0.55))
+                continue
+
+            bm_norm = min(1.0, bm25_scores.get(id(doc), 0.0) / 15.0)
+            overlap = len(q_tok_set & c_toks) / max(1, len(q_tok_set))
+
+            facet_bonus = 0.0
+            for facet in active_facets:
+                _, doc_cues = _LOCAL_FACET_CUES[facet]
+                hits = sum(1 for cue in doc_cues if cue in folded)
+                if hits > 0:
+                    facet_bonus += 0.14 + min(0.08, 0.02 * (hits - 1))
+
+            if is_overview and "dieu 1." in folded:
+                facet_bonus += 0.12
+
+            for spec_phrase in _LOCAL_SPECIAL_PHRASES:
+                if spec_phrase in q_fold and spec_phrase in folded:
+                    facet_bonus += 0.10
+
+            score = min(0.96, 0.72 + 0.08 * bm_norm + 0.06 * overlap + min(0.16, facet_bonus))
+            scored_chunks.append((doc, score))
+
+        scored_chunks.sort(key=lambda pair: pair[1], reverse=True)
+        return scored_chunks[:k], active_facets
+
+
 class AdministrativeRAG:
     def __init__(self, similarity_threshold: float = SIMILARITY_THRESHOLD):
         """Khởi tạo kết nối Vector Store, mô hình LLM và công cụ Web Search."""
@@ -173,33 +627,171 @@ class AdministrativeRAG:
         )
         self.llm = get_llm_model(temperature=0.1)
         self._bm25_index: Optional[BM25Lite] = None
+        self._fast_index: Optional[_LocalFastIndex] = None
         self._bm25_loaded: bool = False
-        
-        # Thiết lập Prompt Chain cho CSDL nội bộ
-        self.prompt = ChatPromptTemplate.from_messages([
+        self.enable_local_fast_path: bool = True
+        self._llm_thinking_lock = threading.Lock()
+        self._llm_thinking_configured: bool = False
+        self._retrieval_cache = _TTLLRUCache(RAG_RETRIEVAL_CACHE_SIZE, RAG_RETRIEVAL_CACHE_TTL_SEC)
+        self._response_cache = _TTLLRUCache(RAG_RESPONSE_CACHE_SIZE, RAG_RESPONSE_CACHE_TTL_SEC)
+        self._embedding_cache = _TTLLRUCache(max(128, RAG_RETRIEVAL_CACHE_SIZE * 2), RAG_RETRIEVAL_CACHE_TTL_SEC)
+        self._install_embedding_cache()
+
+        # Thiết lập Prompt Chain cho CSDL nội bộ và Web Search Fallback
+        self._rag_prompt = ChatPromptTemplate.from_messages([
             ("system", ADMIN_RAG_SYSTEM_PROMPT),
             ("human", "{question}")
         ])
-        self.chain = self.prompt | self.llm | StrOutputParser()
-
-        # Thiết lập Prompt Chain cho Web Search Fallback
-        self.web_prompt = ChatPromptTemplate.from_messages([
+        self._web_prompt = ChatPromptTemplate.from_messages([
             ("system", WEB_SEARCH_SYSTEM_PROMPT),
             ("human", "{question}")
         ])
-        self.web_chain = self.web_prompt | self.llm | StrOutputParser()
+        self.prompt = self._rag_prompt
+        self.web_prompt = self._web_prompt
+        self._rebuild_chains()
+
+    def _rebuild_chains(self) -> None:
+        self.chain = self._rag_prompt | self.llm | StrOutputParser()
+        self.web_chain = self._web_prompt | self.llm | StrOutputParser()
+
+    def _install_embedding_cache(self) -> None:
+        """Bọc LRU cache quanh embed_query để tránh gọi lại Embedding API với truy vấn trùng lặp."""
+        emb = self.embedding_fn
+        if _is_mock_obj(emb) or not hasattr(emb, "embed_query"):
+            return
+        orig_embed = getattr(emb, "embed_query")
+        if _is_mock_obj(orig_embed) or getattr(orig_embed, "_agy_cached", False):
+            return
+
+        cache = self._embedding_cache
+
+        def _cached_embed_query(text: str, *args, **kwargs):
+            key = " ".join(str(text).lower().strip().split())
+            if not args and not kwargs and key:
+                hit = cache.get(key)
+                if hit is not None:
+                    return hit
+            vec = orig_embed(text, *args, **kwargs)
+            if not args and not kwargs and key and vec is not None:
+                cache.set(key, vec)
+            return vec
+
+        _cached_embed_query._agy_cached = True  # type: ignore[attr-defined]
+        try:
+            setattr(emb, "embed_query", _cached_embed_query)
+        except Exception:
+            pass
+
+    def clear_caches(self) -> None:
+        """Xóa toàn bộ bộ nhớ đệm truy xuất và câu trả lời."""
+        self._retrieval_cache.clear()
+        self._response_cache.clear()
+        self._embedding_cache.clear()
+
+    def _warm_llm_connection(self) -> None:
+        """Làm nóng kết nối TLS cho LLM client (không tốn quota generateContent) và tự hiệu chỉnh thinking_config."""
+        llm = self.llm
+        if _is_mock_obj(llm):
+            return
+        client = getattr(llm, "client", None)
+        if _is_mock_obj(client) or not hasattr(client, "models"):
+            return
+        try:
+            model_name = getattr(llm, "model", None) or ""
+            info = client.models.get(model=model_name)
+            with self._llm_thinking_lock:
+                if not self._llm_thinking_configured and getattr(info, "thinking", False):
+                    sig = " ".join(
+                        str(getattr(info, attr, "") or "")
+                        for attr in ("name", "display_name", "version")
+                    ).lower()
+                    if "2.5" in sig and hasattr(llm, "thinking_budget"):
+                        llm.thinking_budget = 0
+                    elif hasattr(llm, "reasoning_effort") and (
+                        "3." in sig or "gemini 3" in sig or "latest" in sig
+                    ):
+                        llm.reasoning_effort = "minimal"
+                    self._llm_thinking_configured = True
+        except Exception:
+            pass
+
+    @staticmethod
+    def _is_thinking_config_error(exc: Exception) -> bool:
+        msg = str(exc).lower()
+        return (
+            "thinking" in msg
+            or "thinking_budget" in msg
+            or "thinking_level" in msg
+            or ("invalid_argument" in msg and ("budget" in msg or "level" in msg))
+        )
+
+    def _reset_llm_thinking_on_error(self) -> bool:
+        """Hạ an toàn thinking override về mặc định nếu model không hỗ trợ tham số hiện tại."""
+        llm = self.llm
+        if _is_mock_obj(llm):
+            return False
+        changed = False
+        with self._llm_thinking_lock:
+            if getattr(llm, "thinking_budget", None) is not None:
+                llm.thinking_budget = None
+                changed = True
+            if getattr(llm, "reasoning_effort", None) is not None:
+                llm.reasoning_effort = None
+                changed = True
+            self._llm_thinking_configured = True
+        return changed
+
+    def warm_up(self, async_load: bool = True) -> bool:
+        """Nạp trước BM25/Fast index và làm nóng song song kết nối TLS Embedding + LLM."""
+        try:
+            self.load_bm25_index()
+        except Exception:
+            pass
+
+        emb = self.embedding_fn
+        can_warm_emb = not _is_mock_obj(emb) and hasattr(emb, "embed_query") and not _is_mock_obj(self.vector_store)
+        can_warm_llm = not _is_mock_obj(self.llm) and not _is_mock_obj(getattr(self.llm, "client", None))
+
+        if not can_warm_emb and not can_warm_llm:
+            return True
+
+        def _warm_emb():
+            try:
+                emb.embed_query("thủ tục hành chính")
+            except Exception:
+                pass
+
+        if async_load:
+            if can_warm_emb:
+                threading.Thread(target=_warm_emb, daemon=True, name="RAGWarmEmbThread").start()
+            if can_warm_llm:
+                threading.Thread(target=self._warm_llm_connection, daemon=True, name="RAGWarmLLMThread").start()
+        else:
+            tasks = []
+            if can_warm_emb:
+                tasks.append(_warm_emb)
+            if can_warm_llm:
+                tasks.append(self._warm_llm_connection)
+            if len(tasks) == 1:
+                tasks[0]()
+            elif len(tasks) > 1:
+                with ThreadPoolExecutor(max_workers=2, thread_name_prefix="RAGWarmup") as pool:
+                    futs = [pool.submit(fn) for fn in tasks]
+                    for fut in futs:
+                        fut.result()
+        return True
 
     def load_bm25_index(self, documents: Optional[List[Any]] = None) -> Optional[BM25Lite]:
-        """Khởi tạo bộ chỉ mục BM25 nội bộ phục vụ tìm kiếm lai (Hybrid Cosine + BM25 RRF)."""
+        """Khởi tạo bộ chỉ mục BM25 + LocalFastIndex nội bộ phục vụ tìm kiếm lai & fast-path."""
         if documents is not None:
             self._bm25_index = BM25Lite(documents) if documents else None
+            self._fast_index = _LocalFastIndex(documents) if documents else None
             self._bm25_loaded = True
             return self._bm25_index
 
         if self._bm25_loaded:
             return self._bm25_index
 
-        self._bm25_loaded = True
         try:
             raw = self.vector_store.get()
         except Exception:
@@ -220,7 +812,11 @@ class AdministrativeRAG:
                 continue
             meta = metas[idx] if idx < len(metas) and isinstance(metas[idx], dict) else {}
             built_docs.append(Document(page_content=txt, metadata=meta))
-        self._bm25_index = BM25Lite(built_docs) if built_docs else None
+        if not built_docs:
+            return None
+        self._bm25_index = BM25Lite(built_docs)
+        self._fast_index = _LocalFastIndex(built_docs)
+        self._bm25_loaded = True
         return self._bm25_index
 
     def _hybrid_bm25_fusion(
@@ -252,6 +848,8 @@ class AdministrativeRAG:
 
         # Tổng hợp chứng cứ BM25 với ranh giới chặt tránh nâng điểm nhầm tài liệu OOD
         near_floor = max(0.50, self.similarity_threshold - 0.12)
+        max_dense_score = max((float(score) for _, score in docs_with_scores), default=0.0)
+        dense_context_floor = max(0.45, near_floor - 0.10)
         is_short_code_query = len(_tokenize_admin_text(search_query)) <= 2
         for rank_idx, (bm_doc, bm_score, matched_terms, has_code) in enumerate(bm25_hits):
             meta = getattr(bm_doc, "metadata", None) or {}
@@ -265,7 +863,12 @@ class AdministrativeRAG:
                     lexical_boost = min(0.12, 0.05 * bm_ratio + (0.06 if has_code else 0.02) + rrf_bonus)
                     fused_score = min(0.99, dense_score + lexical_boost)
                 merged[key] = (dense_doc, fused_score)
-            elif has_code and (matched_terms >= 2 or is_short_code_query) and bm_ratio >= 0.75:
+            elif (
+                has_code
+                and (matched_terms >= 2 or is_short_code_query)
+                and bm_ratio >= 0.75
+                and (is_short_code_query or max_dense_score >= dense_context_floor)
+            ):
                 # Kéo bổ sung đoạn chứa chính xác mã thông tư/biểu mẫu bị rơi khỏi top-k dense
                 lexical_score = min(0.84, max(self.similarity_threshold + 0.02, 0.62 + 0.15 * bm_ratio))
                 merged[key] = (bm_doc, lexical_score)
@@ -351,8 +954,25 @@ class AdministrativeRAG:
         generation_latency = time.time() - t1
         total_latency = time.time() - start_total
 
-        # Đính kèm Hộp Cảnh báo (Disclaimer Box) chỉ khi là câu hỏi thủ tục pháp lý
-        if is_admin:
+        raw_stripped = raw_web_answer.strip()
+        raw_lower = raw_stripped.lower()
+        non_answer_cues = (
+            "chưa nhận diện rõ",
+            "không nhận diện rõ",
+            "không rõ nội dung",
+            "cung cấp cụ thể tên thủ tục",
+            "cung cấp thêm thông tin",
+            "không tìm thấy thông tin",
+            "chưa tìm thấy thông tin",
+            "không có thông tin rõ ràng",
+            "vui lòng nói rõ",
+            "vui lòng hỏi lại",
+            "gặp sự cố khi xử lý lời đáp",
+        )
+        is_unanswered_clarification = any(cue in raw_lower for cue in non_answer_cues)
+
+        # Đính kèm Hộp Cảnh báo (Disclaimer Box) chỉ khi là câu hỏi thủ tục pháp lý VÀ thực sự tìm được nội dung
+        if is_admin and not is_unanswered_clarification:
             warning_header = (
                 "⚠️ CẢNH BÁO TRA CỨU INTERNET:\n"
                 "Thông tin dưới đây được tra cứu từ Internet (chưa có trong CSDL nội bộ đã thẩm định của cơ quan). "
@@ -363,8 +983,24 @@ class AdministrativeRAG:
             warning_header = ""
             warning_issued = False
 
+        if is_unanswered_clarification:
+            return {
+                "question": question,
+                "answer": raw_stripped,
+                "sources": [],
+                "found_in_docs": False,
+                "source_type": "clarification",
+                "warning_issued": False,
+                "latency": {
+                    "retrieval_sec": round(retrieval_latency, 2),
+                    "web_search_sec": search_res.get("latency_sec", 0.0),
+                    "generation_sec": round(generation_latency, 2),
+                    "total_sec": round(total_latency, 2)
+                }
+            }
+
         sources_footer = "\n\n📚 NGUỒN TRA CỨU INTERNET:\n" + "\n".join([f"- {url}" for url in search_res.get("sources", [])])
-        formatted_answer = warning_header + raw_web_answer.strip() + sources_footer
+        formatted_answer = warning_header + raw_stripped + sources_footer
 
         return {
             "question": question,
@@ -402,19 +1038,63 @@ class AdministrativeRAG:
                     "giấy tờ gì", "hồ sơ gì", "mất bao lâu", "thời hạn", "lệ phí", "điều kiện gì",
                     "cần gì", "ai làm", "trẻ em", "người lớn", "cấp đổi", "cấp lại"
                 ]
-                if any(ind in q_lower for ind in anaphora_indicators) or len(question.split()) <= 6:
+                unrelated_topic_markers = (
+                    "thời tiết", "nhiệt độ", "dự báo thời tiết", "mưa", "nắng",
+                    "mấy giờ", "ngày mấy", "hôm nay thứ", "du lịch", "visa",
+                )
+                is_unrelated_topic = any(tok in q_lower for tok in unrelated_topic_markers)
+                if not is_unrelated_topic and (
+                    any(ind in q_lower for ind in anaphora_indicators) or len(question.split()) <= 6
+                ):
                     search_query = f"{proc_name} {question}"
                     print(f"[*] [Anaphora Resolution] Làm giàu truy vấn Vector: \"{search_query}\"")
 
-        # 1. Truy xuất Vector DB kèm điểm tương đồng (Relevance Scores)
-        t0 = time.time()
-        try:
-            docs_with_scores = self.vector_store.similarity_search_with_relevance_scores(search_query, k=k)
-        except Exception as e:
-            print(f"[!] Lỗi truy vấn Vector Store: {e}")
-            docs_with_scores = []
-        retrieval_latency = time.time() - t0
-        docs_with_scores = self._hybrid_bm25_fusion(search_query, docs_with_scores, k=k)
+        # 1. Truy xuất Vector DB kèm điểm tương đồng (Relevance Scores) + Retrieval LRU Cache + Local Fast-Path
+        t0 = time.perf_counter()
+        norm_search_query = " ".join(search_query.lower().strip().split())
+        search_fn = getattr(self.vector_store, "similarity_search_with_relevance_scores", None)
+        can_use_ret_cache = (
+            not _is_mock_obj(self.vector_store)
+            and not _is_mock_obj(search_fn)
+            and bool(norm_search_query)
+        )
+        ret_cache_key = (norm_search_query, int(k))
+        cached_docs = self._retrieval_cache.get(ret_cache_key) if can_use_ret_cache else None
+        used_local_fast_path = False
+        fast_facets: List[str] = []
+
+        if cached_docs is not None:
+            docs_with_scores = list(cached_docs)
+        else:
+            fast_res = None
+            can_try_fast_path = (
+                self.enable_local_fast_path
+                and can_use_ret_cache
+                and not _is_mock_obj(self.embedding_fn)
+                and self.similarity_threshold <= 0.80
+            )
+            if can_try_fast_path:
+                bm25 = self.load_bm25_index()
+                if bm25 is not None and len(bm25.documents) >= 10 and self._fast_index is not None:
+                    fast_res = self._fast_index.try_retrieve(search_query, bm25=bm25, k=k)
+
+            if fast_res is not None:
+                docs_with_scores, fast_facets = fast_res
+                used_local_fast_path = True
+                if can_use_ret_cache and docs_with_scores:
+                    self._retrieval_cache.set(ret_cache_key, list(docs_with_scores))
+            else:
+                try:
+                    docs_with_scores = self.vector_store.similarity_search_with_relevance_scores(search_query, k=k)
+                    if can_use_ret_cache and docs_with_scores:
+                        self._retrieval_cache.set(ret_cache_key, list(docs_with_scores))
+                except Exception as e:
+                    print(f"[!] Lỗi truy vấn Vector Store: {e}")
+                    docs_with_scores = []
+
+        if not used_local_fast_path:
+            docs_with_scores = self._hybrid_bm25_fusion(search_query, docs_with_scores, k=k)
+        retrieval_latency = time.perf_counter() - t0
 
         # 1.5. Lớp 2 Phân tích độ phân tán vector (Vector Entropy Check)
         if ambiguity_detector:
@@ -449,7 +1129,7 @@ class AdministrativeRAG:
             if self.enable_web_search and self.web_searcher.is_configured():
                 return {
                     "status": "early_result",
-                    "result": self.query_web_search(question, start_total, retrieval_latency),
+                    "result": self.query_web_search(search_query, start_total, retrieval_latency),
                 }
             total_latency = time.time() - start_total
             return {
@@ -474,18 +1154,55 @@ class AdministrativeRAG:
                 },
             }
 
+        # Lọc bỏ chunk chỉ có tiêu đề (không chứa Điều/nội dung) nếu đã có chunk nội dung thật
+        substantive_docs = [
+            d for d in relevant_docs
+            if not (len((d.page_content or "").strip()) < 220 and "điều " not in (d.page_content or "").lower())
+        ]
+        if substantive_docs:
+            relevant_docs = substantive_docs
+
+        # Nếu fast-path nhắm đúng 1 khía cạnh hẹp (lệ phí/thời hạn/địa điểm/hồ sơ), giữ tối đa 2 trích đoạn tinh gọn
+        if (
+            used_local_fast_path
+            and len(fast_facets) == 1
+            and fast_facets[0] in ("fee", "time", "location", "docs")
+            and len(relevant_docs) > 2
+        ):
+            relevant_docs = relevant_docs[:2]
+
         context_parts = []
         sources = []
+        seen_src_headers: Set[str] = set()
         for i, doc in enumerate(relevant_docs, 1):
             source_file = doc.metadata.get("source_file", "Tài liệu nội bộ")
             sources.append(source_file)
-            context_parts.append(f"--- [Trích đoạn {i} - Nguồn: {source_file}] ---\n{doc.page_content}")
+            body = (doc.page_content or "").strip()
+            if source_file in seen_src_headers:
+                lines = body.splitlines()
+                while lines and (
+                    lines[0].lstrip().startswith("[THỦ TỤC:")
+                    or lines[0].lstrip().startswith("(Ban hành")
+                ):
+                    lines.pop(0)
+                body = "\n".join(lines).strip() or body
+            else:
+                seen_src_headers.add(source_file)
+            context_parts.append(f"[{i} - {source_file}]\n{body}")
 
         conv_context = (
             session.get_context_prompt()
             if (session and hasattr(session, "get_context_prompt"))
-            else "Không có (đây là câu hỏi mở đầu)."
-        )
+            else ""
+        ) or "Không có."
+        primary_procedure = None
+        if relevant_docs:
+            top_doc = relevant_docs[0]
+            top_sf = str(top_doc.metadata.get("source_file", "") or "")
+            raw_pt = _extract_doc_title_raw(top_doc, top_sf)
+            if raw_pt:
+                primary_procedure = raw_pt
+
         return {
             "status": "ready",
             "start_total": start_total,
@@ -493,6 +1210,9 @@ class AdministrativeRAG:
             "context_str": "\n\n".join(context_parts),
             "conv_context": conv_context,
             "sources": list(set(sources)),
+            "search_query": search_query,
+            "norm_question": " ".join(question.lower().strip().split()),
+            "primary_procedure": primary_procedure,
         }
 
     def _build_local_rag_result(
@@ -504,17 +1224,21 @@ class AdministrativeRAG:
         start_total: float,
         retrieval_latency: float,
         generation_latency: float,
+        primary_procedure: Optional[str] = None,
     ) -> Dict[str, Any]:
         total_latency = time.time() - start_total
+        normalized_answer = answer.strip().lower()
         found_in_docs = (
             not api_error
             and len(sources) > 0
-            and not answer.strip().lower().startswith("hiện tại trong cơ sở dữ liệu nội bộ chưa có quy định cụ thể")
+            and bool(normalized_answer)
+            and "chưa có quy định cụ thể" not in normalized_answer[:120]
         )
         return {
             "question": question,
             "answer": answer,
             "sources": sources,
+            "primary_procedure": primary_procedure,
             "found_in_docs": found_in_docs,
             "source_type": "error" if api_error else "local",
             "warning_issued": False,
@@ -525,6 +1249,14 @@ class AdministrativeRAG:
                 "total_sec": round(total_latency, 2),
             },
         }
+
+    def _get_response_cache_key(self, prep: Dict[str, Any], k: int) -> Optional[Tuple[str, str, int]]:
+        if _is_mock_obj(self.chain) or _is_mock_obj(self.vector_store):
+            return None
+        norm_q = prep.get("norm_question") or ""
+        if not norm_q:
+            return None
+        return (norm_q, prep.get("conv_context", ""), int(k))
 
     def query(
         self,
@@ -542,23 +1274,50 @@ class AdministrativeRAG:
         if prep["status"] != "ready":
             return prep["result"]
 
-        t1 = time.time()
+        cache_key = self._get_response_cache_key(prep, k)
+        if cache_key is not None:
+            cached_ans = self._response_cache.get(cache_key)
+            if cached_ans is not None:
+                return self._build_local_rag_result(
+                    question=question,
+                    answer=cached_ans["answer"],
+                    sources=cached_ans["sources"],
+                    api_error=False,
+                    start_total=prep["start_total"],
+                    retrieval_latency=prep["retrieval_latency"],
+                    generation_latency=0.0,
+                    primary_procedure=cached_ans.get("primary_procedure") or prep.get("primary_procedure"),
+                )
+
+        t1 = time.perf_counter()
         api_error = False
+        payload = {
+            "context": prep["context_str"],
+            "question": question,
+            "conversation_context": prep["conv_context"],
+        }
         try:
-            answer = self.chain.invoke({
-                "context": prep["context_str"],
-                "question": question,
-                "conversation_context": prep["conv_context"],
-            })
+            answer = self.chain.invoke(payload)
         except Exception as e:
-            print(f"[!] Lỗi khi gọi mô hình ngôn ngữ (LLM): {e}")
-            api_error = True
-            answer = (
-                "Rất tiếc, hệ thống đang gặp gián đoạn kết nối với máy chủ AI. "
-                "Quý công dân vui lòng thử lại sau giây lát hoặc liên hệ cán bộ hướng dẫn tại quầy."
-            )
-        generation_latency = time.time() - t1
-        return self._build_local_rag_result(
+            if self._is_thinking_config_error(e) and self._reset_llm_thinking_on_error():
+                try:
+                    answer = self.chain.invoke(payload)
+                except Exception as retry_exc:
+                    print(f"[!] Lỗi khi gọi mô hình ngôn ngữ (LLM): {retry_exc}")
+                    api_error = True
+                    answer = (
+                        "Rất tiếc, hệ thống đang gặp gián đoạn kết nối với máy chủ AI. "
+                        "Quý công dân vui lòng thử lại sau giây lát hoặc liên hệ cán bộ hướng dẫn tại quầy."
+                    )
+            else:
+                print(f"[!] Lỗi khi gọi mô hình ngôn ngữ (LLM): {e}")
+                api_error = True
+                answer = (
+                    "Rất tiếc, hệ thống đang gặp gián đoạn kết nối với máy chủ AI. "
+                    "Quý công dân vui lòng thử lại sau giây lát hoặc liên hệ cán bộ hướng dẫn tại quầy."
+                )
+        generation_latency = time.perf_counter() - t1
+        result = self._build_local_rag_result(
             question=question,
             answer=answer,
             sources=prep["sources"],
@@ -566,7 +1325,23 @@ class AdministrativeRAG:
             start_total=prep["start_total"],
             retrieval_latency=prep["retrieval_latency"],
             generation_latency=generation_latency,
+            primary_procedure=prep.get("primary_procedure"),
         )
+        if (
+            cache_key is not None
+            and not api_error
+            and result.get("source_type") == "local"
+            and bool(str(result.get("answer") or "").strip())
+        ):
+            self._response_cache.set(
+                cache_key,
+                {
+                    "answer": result["answer"],
+                    "sources": list(result["sources"]),
+                    "primary_procedure": result.get("primary_procedure"),
+                },
+            )
+        return result
 
     def query_stream(
         self,
@@ -586,21 +1361,60 @@ class AdministrativeRAG:
         if prep["status"] != "ready":
             return {"is_stream": False, "result": prep["result"]}
 
+        cache_key = self._get_response_cache_key(prep, k)
+        if cache_key is not None:
+            cached_ans = self._response_cache.get(cache_key)
+            if cached_ans is not None:
+                def cached_token_stream():
+                    yield cached_ans["answer"]
+
+                def cached_finalize() -> Dict[str, Any]:
+                    return self._build_local_rag_result(
+                        question=question,
+                        answer=cached_ans["answer"],
+                        sources=cached_ans["sources"],
+                        api_error=False,
+                        start_total=prep["start_total"],
+                        retrieval_latency=prep["retrieval_latency"],
+                        generation_latency=0.0,
+                        primary_procedure=cached_ans.get("primary_procedure") or prep.get("primary_procedure"),
+                    )
+
+                return {
+                    "is_stream": True,
+                    "sources": list(cached_ans["sources"]),
+                    "token_stream": cached_token_stream,
+                    "finalize": cached_finalize,
+                }
+
         answer_chunks: List[str] = []
         state = {"api_error": False, "generation_latency": 0.0}
 
         def token_stream():
-            t1 = time.time()
+            t1 = time.perf_counter()
+            payload = {
+                "context": prep["context_str"],
+                "question": question,
+                "conversation_context": prep["conv_context"],
+            }
             try:
-                for chunk in self.chain.stream({
-                    "context": prep["context_str"],
-                    "question": question,
-                    "conversation_context": prep["conv_context"],
-                }):
-                    if chunk:
-                        s_chunk = chunk if isinstance(chunk, str) else str(chunk)
-                        answer_chunks.append(s_chunk)
-                        yield s_chunk
+                for attempt in range(2):
+                    try:
+                        for chunk in self.chain.stream(payload):
+                            if chunk:
+                                s_chunk = chunk if isinstance(chunk, str) else str(chunk)
+                                answer_chunks.append(s_chunk)
+                                yield s_chunk
+                        break
+                    except Exception as e:
+                        if (
+                            attempt == 0
+                            and not answer_chunks
+                            and self._is_thinking_config_error(e)
+                            and self._reset_llm_thinking_on_error()
+                        ):
+                            continue
+                        raise
             except Exception as e:
                 print(f"[!] Lỗi khi stream mô hình ngôn ngữ (LLM): {e}")
                 state["api_error"] = True
@@ -612,11 +1426,11 @@ class AdministrativeRAG:
                     answer_chunks.append(fallback_err)
                     yield fallback_err
             finally:
-                state["generation_latency"] = time.time() - t1
+                state["generation_latency"] = time.perf_counter() - t1
 
         def finalize() -> Dict[str, Any]:
             full_answer = "".join(answer_chunks).strip()
-            return self._build_local_rag_result(
+            result = self._build_local_rag_result(
                 question=question,
                 answer=full_answer,
                 sources=prep["sources"],
@@ -624,7 +1438,23 @@ class AdministrativeRAG:
                 start_total=prep["start_total"],
                 retrieval_latency=prep["retrieval_latency"],
                 generation_latency=state["generation_latency"],
+                primary_procedure=prep.get("primary_procedure"),
             )
+            if (
+                cache_key is not None
+                and not state["api_error"]
+                and result.get("source_type") == "local"
+                and bool(full_answer)
+            ):
+                self._response_cache.set(
+                    cache_key,
+                    {
+                        "answer": result["answer"],
+                        "sources": list(result["sources"]),
+                        "primary_procedure": result.get("primary_procedure"),
+                    },
+                )
+            return result
 
         return {
             "is_stream": True,

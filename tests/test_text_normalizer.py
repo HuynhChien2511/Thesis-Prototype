@@ -88,6 +88,17 @@ class TestTextNormalizer(unittest.TestCase):
         self.assertNotIn("📚 NGUỒN TRA CỨU", normalized)
         self.assertIn("Lưu ý: Thông tin sau được tôi tra cứu từ internet", normalized)
 
+        # Kiểm tra cả đoạn cảnh báo đầy đủ của retriever.py không để sót 'Quý công dân vui lòng đối chiếu...'
+        full_box = (
+            "⚠️ CẢNH BÁO TRA CỨU INTERNET:\n"
+            "Thông tin dưới đây được tra cứu từ Internet (chưa có trong CSDL nội bộ đã thẩm định của cơ quan). "
+            "Quý công dân vui lòng đối chiếu lại với cán bộ tại quầy hoặc Cổng Dịch vụ công Quốc gia (dichvucong.gov.vn).\n\n"
+            "Lệ phí xin visa là 700.000 VNĐ."
+        )
+        norm_full = normalize_for_tts(full_box)
+        self.assertNotIn("vui lòng đối chiếu lại", norm_full)
+        self.assertIn("700.000", norm_full)
+
     def test_8_empty_and_edge_cases(self):
         """Kiểm tra các trường hợp biên: văn bản rỗng, khoảng trắng thừa, dấu câu lặp lại."""
         self.assertEqual(normalize_for_tts(""), "")

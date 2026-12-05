@@ -37,7 +37,7 @@ LLM_PROVIDER = os.getenv("LLM_PROVIDER", "gemini").lower()
 
 # Google Gemini Configuration
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "")
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-flash-lite-latest")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
 GEMINI_EMBEDDING_MODEL = os.getenv("GEMINI_EMBEDDING_MODEL", "models/gemini-embedding-001")
 
 # OpenAI Configuration
@@ -54,6 +54,10 @@ OLLAMA_EMBEDDING_MODEL = os.getenv("OLLAMA_EMBEDDING_MODEL", "bge-m3")
 CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "800"))
 CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "150"))
 SIMILARITY_THRESHOLD = float(os.getenv("SIMILARITY_THRESHOLD", "0.70"))
+RAG_RETRIEVAL_CACHE_SIZE = int(os.getenv("RAG_RETRIEVAL_CACHE_SIZE", "128"))
+RAG_RETRIEVAL_CACHE_TTL_SEC = float(os.getenv("RAG_RETRIEVAL_CACHE_TTL_SEC", "3600.0"))
+RAG_RESPONSE_CACHE_SIZE = int(os.getenv("RAG_RESPONSE_CACHE_SIZE", "64"))
+RAG_RESPONSE_CACHE_TTL_SEC = float(os.getenv("RAG_RESPONSE_CACHE_TTL_SEC", "1800.0"))
 
 # Audio & STT Settings
 AUDIO_SAMPLE_RATE = int(os.getenv("AUDIO_SAMPLE_RATE", "16000"))
@@ -62,6 +66,8 @@ AUDIO_INPUT_DEVICE = os.getenv("AUDIO_INPUT_DEVICE", "").strip() or None
 WHISPER_MODEL = os.getenv("WHISPER_MODEL", os.getenv("STT_MODEL", "small"))
 WHISPER_DEVICE = os.getenv("WHISPER_DEVICE", os.getenv("STT_DEVICE", "cuda"))
 WHISPER_COMPUTE_TYPE = os.getenv("WHISPER_COMPUTE_TYPE", "float16")
+WHISPER_BEAM_SIZE = int(os.getenv("WHISPER_BEAM_SIZE", "3"))
+WHISPER_VAD_FILTER = os.getenv("WHISPER_VAD_FILTER", "false").lower() in ("true", "1", "yes")
 TTS_VOICE = os.getenv("TTS_VOICE", "vi-VN-HoaiMyNeural")
 TTS_RATE = os.getenv("TTS_RATE", "+0%")
 TTS_PITCH = os.getenv("TTS_PITCH", "+0Hz")

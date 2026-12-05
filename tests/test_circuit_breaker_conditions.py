@@ -6,12 +6,15 @@ Thử nghiệm và đo lường hệ thống tổng hợp giọng nói dưới 3
   3. Trạng thái Mất kết nối hoàn toàn (Disconnected Condition): Mạng sập lập tức, kích hoạt Local Fallback Chime.
   4. Trạng thái Streaming Fallback: Phát hiện rớt mạng khi đang streaming, tự động chuyển sang Chime dự phòng.
 """
+import os
 import sys
 import time
 import asyncio
 import unittest
 from pathlib import Path
 from unittest.mock import patch, MagicMock, AsyncMock
+
+os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 
 PROTOTYPE_DIR = Path(__file__).resolve().parent.parent
 if str(PROTOTYPE_DIR) not in sys.path:
@@ -100,7 +103,7 @@ class TestCircuitBreakerConditions(unittest.TestCase):
 
         with patch("edge_tts.Communicate", side_effect=HangingCommunicate):
             with self.assertRaises(asyncio.TimeoutError):
-                asyncio.run(
+                TextToSpeech._run_async(
                     self.tts._async_synthesize(
                         "Thử nghiệm câu hỏi thủ tục.",
                         self.dummy_mp3,
