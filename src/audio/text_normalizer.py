@@ -5,15 +5,18 @@ Module chuẩn hóa văn bản trước khi đưa vào Text-to-Speech (Sprint 3 
 - Xử lý số hiệu văn bản pháp lý (123/2015 -> 123 năm 2015)
 - Chuẩn hóa ngắt nghỉ câu để giọng đọc tự nhiên, chuẩn mực.
 """
+import io
 import re
 import sys
 
-# Đảm bảo UTF-8 console trên Windows
-if sys.stdout.encoding != 'utf-8':
+# Đảm bảo UTF-8 console trên Windows (an toàn khi headless)
+if getattr(sys.stdout, "encoding", None) != "utf-8":
     try:
-        sys.stdout.reconfigure(encoding='utf-8')
-        sys.stderr.reconfigure(encoding='utf-8')
-    except AttributeError:
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8")
+        if hasattr(sys.stderr, "reconfigure"):
+            sys.stderr.reconfigure(encoding="utf-8")
+    except (AttributeError, ValueError, io.UnsupportedOperation, OSError):
         pass
 
 # Bảng tra cứu từ viết tắt hành chính công thông dụng

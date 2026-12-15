@@ -22,14 +22,6 @@ PROTOTYPE_DIR = Path(__file__).resolve().parent.parent
 if str(PROTOTYPE_DIR) not in sys.path:
     sys.path.append(str(PROTOTYPE_DIR))
 
-# Đảm bảo UTF-8 console
-if sys.stdout.encoding != 'utf-8':
-    try:
-        sys.stdout.reconfigure(encoding='utf-8')
-        sys.stderr.reconfigure(encoding='utf-8')
-    except AttributeError:
-        pass
-
 from src.rag.guardrail import GuardrailManager
 
 
@@ -45,6 +37,10 @@ class TestGuardrailIntentFilter(unittest.TestCase):
         noise_samples = [
             "",
             "alo",
+            "alo alo 123456",
+            "alo 1234567",
+            "Alo một hai ba bốn năm sáu bảy",
+            "test mic kiểm tra âm thanh",
             "ừm",
             "test mic",
             "hahahahahaha"

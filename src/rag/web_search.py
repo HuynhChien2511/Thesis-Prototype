@@ -83,8 +83,7 @@ class TavilyWebSearch:
             )
 
         latency = round(time.time() - start_time, 2)
-        if results.get("success"):
-            results["latency_sec"] = latency
+        results["latency_sec"] = latency
 
         return results
 

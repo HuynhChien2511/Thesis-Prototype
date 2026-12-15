@@ -49,6 +49,8 @@ def generate_launch_description():
             default_value=default_params,
             description="Đường dẫn file tham số Nav2 tùy biến (Waffle Lyrical)",
         ),
+        # nav2_waffle_params.yaml cấu hình collision_monitor (PolygonStop) đọc cmd_vel_smoothed
+        # và xuất ra cmd_vel_nav_out tới twist_mux; tránh SetRemap toàn cục làm vượt qua collision_monitor.
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
                 os.path.join(tb3_nav_pkg, "launch", "navigation2.launch.py")

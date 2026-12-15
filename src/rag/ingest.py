@@ -156,15 +156,18 @@ def build_vector_store():
     print("[3/3] Đang nhúng vector (Embedding) và lưu vào ChromaDB...")
     embedding_fn = get_embedding_model()
     
-    # Sao lưu dự phòng vector_db cũ trước khi rebuild (tránh mất dữ liệu nếu Embedding API lỗi)
-    backup_dir = VECTOR_DB_DIR.with_name(f"{VECTOR_DB_DIR.name}.bak")
+    # Sao lưu dự phòng vector_db cũ ở thư mục ngang hàng (không bao giờ lồng vào trong vector_db/)
+    backup_dir = VECTOR_DB_DIR.parent / f".{VECTOR_DB_DIR.name}.bak"
     has_existing = VECTOR_DB_DIR.exists() and any(VECTOR_DB_DIR.iterdir())
     if has_existing:
+        has_backup = False
         if backup_dir.exists():
             shutil.rmtree(backup_dir, ignore_errors=True)
         try:
             shutil.copytree(VECTOR_DB_DIR, backup_dir)
+            has_backup = True
         except Exception as bak_err:
+            shutil.rmtree(backup_dir, ignore_errors=True)
             print(f"[!] Không thể tạo bản sao lưu vector_db trước khi rebuild ({bak_err}).")
 
         removed_dir = False
@@ -211,11 +214,15 @@ def build_vector_store():
             collection_metadata={"hnsw:space": "cosine"},
         )
     except Exception:
-        if has_existing and backup_dir.exists():
+        if has_existing and has_backup and backup_dir.exists():
             print(f"[!] Lỗi khi tạo Vector Store mới, đang khôi phục từ bản sao lưu {backup_dir.name}...")
             shutil.rmtree(VECTOR_DB_DIR, ignore_errors=True)
             try:
-                shutil.move(str(backup_dir), str(VECTOR_DB_DIR))
+                if VECTOR_DB_DIR.exists():
+                    shutil.copytree(backup_dir, VECTOR_DB_DIR, dirs_exist_ok=True)
+                    shutil.rmtree(backup_dir, ignore_errors=True)
+                else:
+                    shutil.move(str(backup_dir), str(VECTOR_DB_DIR))
             except Exception as restore_err:
                 print(f"[!] Lỗi khôi phục bản sao lưu vector_db: {restore_err}")
         raise

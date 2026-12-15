@@ -21,14 +21,6 @@ PROTOTYPE_DIR = Path(__file__).resolve().parent.parent
 if str(PROTOTYPE_DIR) not in sys.path:
     sys.path.append(str(PROTOTYPE_DIR))
 
-# Đảm bảo UTF-8 console
-if sys.stdout.encoding != 'utf-8':
-    try:
-        sys.stdout.reconfigure(encoding='utf-8')
-        sys.stderr.reconfigure(encoding='utf-8')
-    except AttributeError:
-        pass
-
 from src.vision.visual_context import VisionContextManager, VISUAL_QUERY_KEYWORDS
 from src.vision.detector import DetectionResult
 from src.vision.tracker import TrackedPerson

@@ -21,12 +21,14 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Optional, Dict, Any, Union, List
 
-# Đảm bảo in tiếng Việt UTF-8 chuẩn trên Windows
-if sys.stdout.encoding != 'utf-8':
+# Đảm bảo in tiếng Việt UTF-8 chuẩn trên Windows (an toàn khi headless / pythonw)
+if getattr(sys.stdout, "encoding", None) != "utf-8":
     try:
-        sys.stdout.reconfigure(encoding='utf-8')
-        sys.stderr.reconfigure(encoding='utf-8')
-    except AttributeError:
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8")
+        if hasattr(sys.stderr, "reconfigure"):
+            sys.stderr.reconfigure(encoding="utf-8")
+    except (AttributeError, ValueError, io.UnsupportedOperation, OSError):
         pass
 
 PROTOTYPE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -44,15 +46,19 @@ def cleanup_tts_cache(max_files: int = 15, min_age_sec: float = 30.0) -> None:
         candidates = []
         for pattern in ("tts_*.mp3", "tts_*.wav", "local_tts_*.wav"):
             for p in DATA_DIR.glob(pattern):
-                if p.is_file():
+                try:
+                    if not p.is_file():
+                        continue
                     st = p.stat()
-                    if st.st_size <= 0 and (now - st.st_mtime) > 2.0:
-                        try:
-                            p.unlink()
-                        except Exception:
-                            pass
-                    elif st.st_size > 0:
-                        candidates.append((st.st_mtime, p))
+                except OSError:
+                    continue
+                if st.st_size <= 0 and (now - st.st_mtime) > 2.0:
+                    try:
+                        p.unlink()
+                    except OSError:
+                        pass
+                elif st.st_size > 0:
+                    candidates.append((st.st_mtime, p))
 
         candidates.sort(key=lambda item: item[0], reverse=True)
         for mtime, old_file in candidates[max_files:]:
@@ -146,6 +152,8 @@ class LocalTTSEngine:
         self._wav_cache: "OrderedDict[str, bytes]" = OrderedDict()
         self._wav_cache_lock = threading.Lock()
         self._wav_cache_max_entries = 128
+        self._wav_cache_max_bytes = 32 * 1024 * 1024
+        self._wav_cache_bytes = 0
         self._wav_cache_max_chars = 512
         self._file_seq = itertools.count(1)
         self._piper_cli_checked = False
@@ -169,24 +177,32 @@ class LocalTTSEngine:
         """Tổng hợp trực tiếp PCM int16 + header RIFF/WAVE trên RAM, bỏ qua vòng ghi đĩa thừa."""
         import numpy as np
 
+        sr = int(getattr(getattr(voice, "config", None), "sample_rate", 22050) or 22050)
+        sentence_silence_sec = float(getattr(getattr(voice, "config", None), "sentence_silence", 0.0) or 0.0)
+        pad_bytes = b"\x00" * (2 * int(sr * sentence_silence_sec)) if sentence_silence_sec > 0.0 else b""
+
         pcm_chunks: List[bytes] = []
-        for phonemes in voice.phonemize(text):
+        for idx, phonemes in enumerate(voice.phonemize(text)):
             if not phonemes:
                 continue
             phoneme_ids = voice.phonemes_to_ids(phonemes)
-            audio = voice.phoneme_ids_to_audio(phoneme_ids)
+            audio = np.asarray(voice.phoneme_ids_to_audio(phoneme_ids), dtype=np.float32)
+            if audio.size == 0:
+                continue
             max_val = float(np.max(np.abs(audio)))
-            if max_val < 1e-8:
+            if max_val < 1e-4 or not np.isfinite(max_val):
                 pcm = np.zeros(audio.shape, dtype=np.int16)
             else:
-                scale = 32767.0 / max_val
+                denom = max_val if max_val >= 0.05 else 0.05
+                scale = 32767.0 / denom
                 pcm = np.clip(audio * scale, -32767.0, 32767.0).astype(np.int16)
+            if pcm_chunks and pad_bytes:
+                pcm_chunks.append(pad_bytes)
             pcm_chunks.append(pcm.tobytes())
 
         if not pcm_chunks:
             return b""
         pcm_bytes = pcm_chunks[0] if len(pcm_chunks) == 1 else b"".join(pcm_chunks)
-        sr = int(voice.config.sample_rate)
         data_size = len(pcm_bytes)
         header = struct.pack(
             "<4sI4s4sIHHIIHH4sI",
@@ -354,10 +370,17 @@ class LocalTTSEngine:
                     self._write_bytes_fast(output_path, raw_bytes)
                     if cache_key:
                         with self._wav_cache_lock:
+                            if cache_key in self._wav_cache:
+                                self._wav_cache_bytes -= len(self._wav_cache.pop(cache_key))
                             self._wav_cache[cache_key] = raw_bytes
+                            self._wav_cache_bytes += len(raw_bytes)
                             self._wav_cache.move_to_end(cache_key)
-                            while len(self._wav_cache) > self._wav_cache_max_entries:
-                                self._wav_cache.popitem(last=False)
+                            while (
+                                len(self._wav_cache) > self._wav_cache_max_entries
+                                or self._wav_cache_bytes > self._wav_cache_max_bytes
+                            ) and self._wav_cache:
+                                _, evicted = self._wav_cache.popitem(last=False)
+                                self._wav_cache_bytes = max(0, self._wav_cache_bytes - len(evicted))
                     return True
         except Exception as e:
             print(f"[!] Lỗi tổng hợp Piper Python API: {e}")
@@ -367,8 +390,8 @@ class LocalTTSEngine:
                 except Exception:
                     pass
 
-        # Phương thức 2: Fallback sang CLI `piper`
-        piper_cmd = self._get_piper_cli() or shutil.which("piper")
+        # Phương thức 2: Fallback sang CLI `piper` (dùng kết quả cache `_get_piper_cli`)
+        piper_cmd = self._get_piper_cli()
         if piper_cmd:
             output_path.parent.mkdir(parents=True, exist_ok=True)
             proc = None
@@ -417,11 +440,17 @@ class LocalTTSEngine:
             clean_text = (
                 text.replace('"', " ")
                 .replace("'", " ")
+                .replace("$", " ")
+                .replace("`", " ")
                 .replace("\u2018", " ")
                 .replace("\u2019", " ")
+                .replace("\u201a", " ")
+                .replace("\u201b", " ")
                 .replace("\u201c", " ")
                 .replace("\u201d", " ")
+                .replace("\r", " ")
                 .replace("\n", " ")
+                .replace("\t", " ")
                 .strip()
             )
             safe_out = str(output_path).replace("'", "''")
@@ -474,7 +503,8 @@ class LocalTTSEngine:
                 "audio_path": None,
                 "cleaned_text": "",
                 "latency_sec": 0.0,
-                "engine": "none"
+                "engine": "none",
+                "is_fallback": False,
             }
 
         wrote_to_data_dir = output_path is None
@@ -493,7 +523,8 @@ class LocalTTSEngine:
                     "audio_path": target_path,
                     "cleaned_text": cleaned_text,
                     "latency_sec": latency,
-                    "engine": "piper_onnx"
+                    "engine": "piper_onnx",
+                    "is_fallback": False,
                 }
 
         # 2. Thử Windows SAPI Engine
@@ -506,7 +537,8 @@ class LocalTTSEngine:
                     "audio_path": target_path,
                     "cleaned_text": cleaned_text,
                     "latency_sec": latency,
-                    "engine": "windows_sapi"
+                    "engine": "windows_sapi",
+                    "is_fallback": False,
                 }
 
         # 3. Fallback sang âm báo Chime cục bộ chuẩn Python (không bao giờ lỗi)
@@ -517,5 +549,6 @@ class LocalTTSEngine:
             "audio_path": chime_path,
             "cleaned_text": cleaned_text,
             "latency_sec": latency,
-            "engine": "offline_chime"
+            "engine": "offline_chime",
+            "is_fallback": True,
         }

@@ -30,11 +30,19 @@ class DevHUDVisualizer:
         self._synthetic_base_canvas = self._build_synthetic_base()
 
     def _init_fonts(self):
-        """Khởi tạo font chữ tiếng Việt từ hệ thống Windows."""
-        font_dir = Path("C:/Windows/Fonts")
+        """Khởi tạo font chữ tiếng Việt hỗ trợ đa nền tảng (Windows, Linux SBC, macOS)."""
+        candidate_paths = [
+            Path("C:/Windows/Fonts/segoeui.ttf"),
+            Path("C:/Windows/Fonts/arial.ttf"),
+            Path("C:/Windows/Fonts/tahoma.ttf"),
+            Path("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"),
+            Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+            Path("/usr/share/fonts/TTF/DejaVuSans.ttf"),
+            Path("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"),
+            Path("/System/Library/Fonts/Supplemental/Arial Unicode.ttf"),
+        ]
         font_file = None
-        for candidate in ["segoeui.ttf", "arial.ttf", "tahoma.ttf"]:
-            p = font_dir / candidate
+        for p in candidate_paths:
             if p.exists():
                 font_file = str(p)
                 break
@@ -58,6 +66,22 @@ class DevHUDVisualizer:
             self.font_body = self.font_header
             self.font_small = self.font_header
             self.font_sub = self.font_header
+
+    @staticmethod
+    def _safe_float(val: Any, default: float = 0.0) -> float:
+        try:
+            f = float(val if val is not None else default)
+            return f if np.isfinite(f) else default
+        except (TypeError, ValueError):
+            return default
+
+    @staticmethod
+    def _safe_int(val: Any, default: int = 0) -> int:
+        try:
+            f = float(val if val is not None else default)
+            return int(f) if np.isfinite(f) else default
+        except (TypeError, ValueError, OverflowError):
+            return default
 
     def _build_synthetic_base(self) -> np.ndarray:
         """Dựng sẵn nền gradient vector hóa và lưới tọa độ 1 lần để giảm tải CPU mỗi khung hình."""
@@ -206,8 +230,8 @@ class DevHUDVisualizer:
 
         draw.text((36, 17), "ROBOT TRỢ LÝ CÔNG VỤ", font=self.font_header, fill=(240, 245, 255))
 
-        fps_val = float(telemetry.get("fps") or 0.0)
-        yolo_ms = float(telemetry.get("yolo_latency_ms") or 0.0)
+        fps_val = self._safe_float(telemetry.get("fps"), 0.0)
+        yolo_ms = self._safe_float(telemetry.get("yolo_latency_ms"), 0.0)
         res_str = "Không có Camera" if is_synthetic else f"{orig_w}x{orig_h}"
         cam_info = f"FPS: {fps_val:.1f}  |  YOLOv8: {yolo_ms:.1f}ms  |  {res_str}"
         draw.text((305, 20), cam_info, font=self.font_body, fill=(180, 220, 255))
@@ -250,14 +274,14 @@ class DevHUDVisualizer:
         draw.line([(card_x1 + 14, card_y1 + 38), (card_x2 - 14, card_y1 + 38)], fill=(40, 70, 95), width=1)
 
         # Các dòng số liệu (luôn hiển thị "—" khi chưa có số đo thực tế, không dùng số giả)
-        stt_s = float(telemetry.get("stt_sec") or 0.0)
-        guard_ms = float(telemetry.get("guardrail_ms") or 0.0)
-        rag_s = float(telemetry.get("rag_sec") or 0.0)
-        tts_s = float(telemetry.get("tts_sec") or 0.0)
-        ttfa_s = float(telemetry.get("ttfa_sec") or 0.0)
+        stt_s = self._safe_float(telemetry.get("stt_sec"), 0.0)
+        guard_ms = self._safe_float(telemetry.get("guardrail_ms"), 0.0)
+        rag_s = self._safe_float(telemetry.get("rag_sec"), 0.0)
+        tts_s = self._safe_float(telemetry.get("tts_sec"), 0.0)
+        ttfa_s = self._safe_float(telemetry.get("ttfa_sec"), 0.0)
         src_t = str(telemetry.get("source_type") or "Chưa có")
         tracks_cnt = len(tracked_persons)
-        turn_cnt = int(telemetry.get("dialogue_turn") or 1)
+        turn_cnt = self._safe_int(telemetry.get("dialogue_turn"), 1)
         pinned_proc = str(telemetry.get("pinned_procedure") or "Chưa có")
         proc_disp = pinned_proc if len(pinned_proc) <= 13 else (pinned_proc[:11] + "..")
 
@@ -265,7 +289,7 @@ class DevHUDVisualizer:
         nav_state = str(telemetry.get("nav_state") or "idle")
         bat_pct = telemetry.get("battery_pct")
         if ros_conn:
-            bat_str = f"{int(bat_pct)}%" if bat_pct is not None else "—"
+            bat_str = f"{self._safe_int(bat_pct, 100)}%" if bat_pct is not None else "—"
             ros_disp = f"ONLINE ({nav_state}) | {bat_str}"
         else:
             ros_disp = "OFFLINE"

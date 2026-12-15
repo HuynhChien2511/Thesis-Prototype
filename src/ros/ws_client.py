@@ -18,6 +18,18 @@ from urllib.parse import urlparse
 _WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
+def _is_wsl_environment() -> bool:
+    """Kiểm tra đang chạy bên trong WSL2/WSL thay vì Linux thuần trên robot thật."""
+    try:
+        if os.path.exists("/proc/version"):
+            with open("/proc/version", "r", encoding="utf-8", errors="replace") as f:
+                ver = f.read().lower()
+            return ("microsoft" in ver) or ("wsl" in ver)
+    except OSError:
+        pass
+    return bool(os.environ.get("WSL_DISTRO_NAME") or os.environ.get("WSL_INTEROP"))
+
+
 def get_wsl_gateway_ip(
     route_file: str = "/proc/net/route",
     resolv_file: str = "/etc/resolv.conf",
@@ -26,7 +38,12 @@ def get_wsl_gateway_ip(
     Tìm IP Gateway mặc định của Windows Host từ bên trong WSL 2:
       1. Đọc bảng định tuyến `/proc/net/route` (gateway của route mặc định `00000000`).
       2. Dự phòng đọc `nameserver` từ `/etc/resolv.conf` nếu bảng route không khả dụng.
+    Chỉ tự động áp dụng khi đang chạy trong WSL (hoặc khi truyền path giả lập trong test).
     """
+    using_default_paths = (route_file == "/proc/net/route" and resolv_file == "/etc/resolv.conf")
+    if using_default_paths and not _is_wsl_environment():
+        return None
+
     if route_file and os.path.exists(route_file):
         try:
             with open(route_file, "r", encoding="utf-8") as f:
@@ -140,63 +157,64 @@ class StdlibWebSocketClient:
         if parsed.query:
             path = f"{path}?{parsed.query}"
 
-        ssl_ctx = True if parsed.scheme == "wss" else None
-        self.reader, self.writer = await asyncio.wait_for(
-            asyncio.open_connection(host, port, ssl=ssl_ctx),
-            timeout=self.connect_timeout,
-        )
-
-        ws_key = base64.b64encode(os.urandom(16)).decode("ascii")
-        expected_accept = base64.b64encode(
-            hashlib.sha1((ws_key + _WS_MAGIC_GUID).encode("ascii")).digest()
-        ).decode("ascii")
-
-        auth_headers = ""
-        if self.auth_token:
-            auth_headers = (
-                f"Authorization: Bearer {self.auth_token}\r\n"
-                f"X-Bridge-Token: {self.auth_token}\r\n"
+        try:
+            ssl_ctx = True if parsed.scheme == "wss" else None
+            self.reader, self.writer = await asyncio.wait_for(
+                asyncio.open_connection(host, port, ssl=ssl_ctx),
+                timeout=self.connect_timeout,
             )
 
-        handshake = (
-            f"GET {path} HTTP/1.1\r\n"
-            f"Host: {host}:{port}\r\n"
-            f"Upgrade: websocket\r\n"
-            f"Connection: Upgrade\r\n"
-            f"{auth_headers}"
-            f"Sec-WebSocket-Key: {ws_key}\r\n"
-            f"Sec-WebSocket-Version: 13\r\n"
-            f"\r\n"
-        )
-        self.writer.write(handshake.encode("ascii"))
-        await self.writer.drain()
+            ws_key = base64.b64encode(os.urandom(16)).decode("ascii")
+            expected_accept = base64.b64encode(
+                hashlib.sha1((ws_key + _WS_MAGIC_GUID).encode("ascii")).digest()
+            ).decode("ascii")
 
-        raw_headers = await asyncio.wait_for(
-            self.reader.readuntil(b"\r\n\r\n"),
-            timeout=self.connect_timeout,
-        )
-        header_text = raw_headers.decode("latin-1")
-        status_line = header_text.split("\r\n", 1)[0].strip()
-        status_parts = status_line.split(" ", 2)
-        status_code = int(status_parts[1]) if len(status_parts) >= 2 and status_parts[1].isdigit() else 0
-        if status_code != 101:
+            auth_headers = ""
+            if self.auth_token:
+                auth_headers = (
+                    f"Authorization: Bearer {self.auth_token}\r\n"
+                    f"X-Bridge-Token: {self.auth_token}\r\n"
+                )
+
+            handshake = (
+                f"GET {path} HTTP/1.1\r\n"
+                f"Host: {host}:{port}\r\n"
+                f"Upgrade: websocket\r\n"
+                f"Connection: Upgrade\r\n"
+                f"{auth_headers}"
+                f"Sec-WebSocket-Key: {ws_key}\r\n"
+                f"Sec-WebSocket-Version: 13\r\n"
+                f"\r\n"
+            )
+            self.writer.write(handshake.encode("utf-8"))
+            await asyncio.wait_for(self.writer.drain(), timeout=self.connect_timeout)
+
+            raw_headers = await asyncio.wait_for(
+                self.reader.readuntil(b"\r\n\r\n"),
+                timeout=self.connect_timeout,
+            )
+            header_text = raw_headers.decode("latin-1")
+            status_line = header_text.split("\r\n", 1)[0].strip()
+            status_parts = status_line.split(" ", 2)
+            status_code = int(status_parts[1]) if len(status_parts) >= 2 and status_parts[1].isdigit() else 0
+            if status_code != 101:
+                raise ConnectionError(f"WebSocket handshake failed: {status_line}")
+
+            seen_accept = False
+            for line in header_text.split("\r\n")[1:]:
+                if line.lower().startswith("sec-websocket-accept:"):
+                    seen_accept = True
+                    server_accept = line.split(":", 1)[1].strip()
+                    if server_accept != expected_accept:
+                        raise ConnectionError("Invalid Sec-WebSocket-Accept header")
+                    break
+            if not seen_accept:
+                raise ConnectionError("Missing Sec-WebSocket-Accept header")
+
+            self.closed = False
+        except BaseException:
             await self.close()
-            raise ConnectionError(f"WebSocket handshake failed: {status_line}")
-
-        seen_accept = False
-        for line in header_text.split("\r\n")[1:]:
-            if line.lower().startswith("sec-websocket-accept:"):
-                seen_accept = True
-                server_accept = line.split(":", 1)[1].strip()
-                if server_accept != expected_accept:
-                    await self.close()
-                    raise ConnectionError("Invalid Sec-WebSocket-Accept header")
-                break
-        if not seen_accept:
-            await self.close()
-            raise ConnectionError("Missing Sec-WebSocket-Accept header")
-
-        self.closed = False
+            raise
 
     async def send_text(self, text: str) -> None:
         if self.closed or self.writer is None:
@@ -206,7 +224,7 @@ class StdlibWebSocketClient:
             if self.closed or self.writer is None:
                 raise ConnectionError("WebSocket is not connected")
             self.writer.write(frame)
-            await self.writer.drain()
+            await asyncio.wait_for(self.writer.drain(), timeout=self.connect_timeout)
 
     async def send_json(self, data: Dict[str, Any]) -> None:
         await self.send_text(json.dumps(data, ensure_ascii=False))
@@ -218,7 +236,7 @@ class StdlibWebSocketClient:
             if self.closed or self.writer is None:
                 return
             self.writer.write(_encode_frame(0xA, payload))
-            await self.writer.drain()
+            await asyncio.wait_for(self.writer.drain(), timeout=self.connect_timeout)
 
     async def recv_text(self, timeout: Optional[float] = None) -> Optional[str]:
         """Đọc thông điệp text kế tiếp; tự động phản hồi Ping và giữ state phân mảnh qua timeout."""
@@ -226,15 +244,22 @@ class StdlibWebSocketClient:
             if self.reader is None or self.closed:
                 return None
 
-            if self._pending_read_task is None or self._pending_read_task.done():
-                self._pending_read_task = asyncio.create_task(self._read_frame())
-            read_task = self._pending_read_task
-
-            if timeout is not None:
-                frame = await asyncio.wait_for(asyncio.shield(read_task), timeout=timeout)
+            if self._pending_read_task is not None and self._pending_read_task.done():
+                if self._pending_read_task.cancelled():
+                    self._pending_read_task = None
+                    continue
+                frame = self._pending_read_task.result()
+                self._pending_read_task = None
             else:
-                frame = await read_task
-            self._pending_read_task = None
+                if self._pending_read_task is None:
+                    self._pending_read_task = asyncio.create_task(self._read_frame())
+                read_task = self._pending_read_task
+
+                if timeout is not None:
+                    frame = await asyncio.wait_for(asyncio.shield(read_task), timeout=timeout)
+                else:
+                    frame = await read_task
+                self._pending_read_task = None
 
             if frame is None:
                 self.closed = True
@@ -258,6 +283,12 @@ class StdlibWebSocketClient:
                 self._fragments.append(payload)
             else:
                 continue
+
+            if sum(len(part) for part in self._fragments) > self.max_payload_bytes:
+                self._fragments.clear()
+                self._current_opcode = None
+                self.closed = True
+                return None
 
             if fin:
                 full_payload = b"".join(self._fragments)

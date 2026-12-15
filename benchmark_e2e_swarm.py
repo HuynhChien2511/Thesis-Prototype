@@ -22,6 +22,7 @@ Swarm E2E + Accuracy Benchmark Harness (branch: perf/swarm-e2e-opt).
 import argparse
 import csv
 import gc
+import io
 import json
 import math
 import os
@@ -42,9 +43,11 @@ os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 
 if sys.stdout.encoding != "utf-8":
     try:
-        sys.stdout.reconfigure(encoding="utf-8")
-        sys.stderr.reconfigure(encoding="utf-8")
-    except AttributeError:
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8")
+        if hasattr(sys.stderr, "reconfigure"):
+            sys.stderr.reconfigure(encoding="utf-8")
+    except (AttributeError, ValueError, io.UnsupportedOperation, OSError):
         pass
 
 import numpy as np
@@ -150,6 +153,26 @@ RAG_BENCHMARK_SPECS: List[Dict[str, Any]] = [
         ],
         "citation_terms": ["luật căn cước", "26/2023/qh15", "điều 5", "dichvucong.gov.vn", "bộ phận một cửa"],
         "allow_abstention": True,
+    },
+    {
+        "query": "Cấp lại thẻ bảo hiểm y tế bị mất cần giấy tờ gì và mất bao lâu?",
+        "expected_source": "thu_tuc_cap_lai_the_bao_hiem_y_te.txt",
+        "fact_groups": [
+            ["vssid", "tờ khai", "tk1-ts", "bảo hiểm xã hội"],
+            ["05", "5 đến 7", "05 đến 07", "ngày làm việc"],
+        ],
+        "citation_terms": ["bảo hiểm y tế", "bhyt", "146/2018", "nghị định"],
+        "allow_abstention": False,
+    },
+    {
+        "query": "Đăng ký hộ kinh doanh nộp hồ sơ ở đâu và lệ phí quy định thế nào?",
+        "expected_source": "thu_tuc_dang_ky_ho_kinh_doanh.txt",
+        "fact_groups": [
+            ["cơ quan đăng ký kinh doanh", "cấp huyện", "một cửa", "dịch vụ công"],
+            ["hội đồng nhân dân", "từng địa phương", "lệ phí"],
+        ],
+        "citation_terms": ["nghị định", "01/2021", "thông tư"],
+        "allow_abstention": False,
     },
 ]
 
@@ -895,12 +918,14 @@ def run_rag_benchmark(
     citation_hit_count = 0
     evaluated_count = 0
 
+    last_rag_api_call = time.perf_counter()
     for idx, spec in enumerate(RAG_BENCHMARK_SPECS, 1):
         q = spec["query"]
         try:
             t_start = time.perf_counter()
             stream_ctx = rag.query_stream(q, k=3)
-            t_prep_done = time.perf_counter()
+            last_rag_api_call = time.perf_counter()
+            t_prep_done = last_rag_api_call
             retrieval_prep_ms = (t_prep_done - t_start) * 1000.0
 
             if not stream_ctx.get("is_stream"):
@@ -909,6 +934,12 @@ def run_rag_benchmark(
                 evaluated_count += 1
                 eval_res = evaluate_rag_grounding(spec, res)
                 rag_details.append(eval_res)
+                if eval_res["source_hit"]:
+                    source_hit_count += 1
+                if eval_res["citation_hit"]:
+                    citation_hit_count += 1
+                if eval_res["grounded"]:
+                    grounded_count += 1
                 continue
 
             ttft_ms: Optional[float] = None
@@ -961,6 +992,15 @@ def run_rag_benchmark(
             )
         except Exception as exc:
             print(f"  [!] RAG Cold-Miss error on '{q}': {exc}")
+            evaluated_count += 1
+            rag_details.append({
+                "query": q,
+                "source_type": "error",
+                "source_hit": False,
+                "citation_hit": False,
+                "grounded": False,
+                "error": str(exc),
+            })
 
     # Pass C: Warm-Cache repeat pass
     for idx, spec in enumerate(RAG_BENCHMARK_SPECS, 1):
@@ -968,6 +1008,7 @@ def run_rag_benchmark(
         try:
             t0 = time.perf_counter()
             sctx = rag.query_stream(q, k=3)
+            last_rag_api_call = time.perf_counter()
             first_warm_sent_ms: Optional[float] = None
             if sctx.get("is_stream"):
                 for s_i, _ in enumerate(iter_stream_sentences(sctx["token_stream"](), min_chars=25)):
@@ -998,7 +1039,7 @@ def run_rag_benchmark(
     accuracy_checks.append(
         {"name": "RAG Legal Grounding Hit Rate", "value": grounding_hit_rate, "threshold": ">= 87.5", "unit": "%", "passed": grounding_hit_rate >= 87.5}
     )
-    return rag_details, t_pass_b_start
+    return rag_details, max(t_pass_b_start, last_rag_api_call)
 
 
 def _prepare_e2e_audio_inputs(pipeline: VoiceAgentPipeline, tmp_dir: Path) -> List[Dict[str, Any]]:

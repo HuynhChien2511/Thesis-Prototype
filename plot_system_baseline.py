@@ -6,6 +6,8 @@ Generate publication-grade baseline charts from measured JSON/CSV outputs:
 """
 import json
 from pathlib import Path
+import matplotlib
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
@@ -24,10 +26,19 @@ def load_metrics() -> dict:
     return data["environment"], by_name
 
 
+def _find_stt_key(by_name: dict, suffix: str, default: str) -> str:
+    for candidate in by_name.keys():
+        if candidate.startswith("faster-whisper") and candidate.endswith(suffix):
+            return candidate
+    return default
+
+
 def plot_stage_breakdown(by_name: dict) -> Path:
+    stt_key = _find_stt_key(by_name, "Transcribe", "faster-whisper (medium/cuda) Transcribe")
+    stt_label = stt_key
     macro_keys = [
         ("Web_Fallback: Tavily + Synthesis", "Tavily Web Search + Synthesis"),
-        ("STT: faster-whisper (medium/cuda)", "faster-whisper (medium/cuda) Transcribe"),
+        (f"STT: {stt_label}", stt_key),
         ("RAG: Stream Total (Retr + LLM)", "RAG Stream Total (Retrieval + Full LLM)"),
         ("RAG: First Sentence Ready", "RAG Stream First Sentence Ready"),
         ("RAG: Dense Retrieval (Embed+Chroma)", "Dense Retrieval (Gemini Embed + Chroma)"),
@@ -91,7 +102,8 @@ def plot_stage_breakdown(by_name: dict) -> Path:
 
 
 def plot_e2e_waterfall(by_name: dict) -> Path:
-    stt_ms = by_name["faster-whisper (medium/cuda) Transcribe"]["mean"]
+    stt_key = _find_stt_key(by_name, "Transcribe", "faster-whisper (medium/cuda) Transcribe")
+    stt_ms = by_name[stt_key]["mean"]
     nlu_ms = (
         by_name["Guardrail evaluate"]["mean"]
         + by_name["Ambiguity + DST Layer 1"]["mean"]
@@ -105,34 +117,42 @@ def plot_e2e_waterfall(by_name: dict) -> Path:
     seq_total = stt_ms + nlu_ms + rag_total_ms + piper_full_ms
     stream_total = stt_ms + nlu_ms + rag_sent1_ms + piper_s1_ms
 
-    fig, ax = plt.subplots(figsize=(12, 4.8), dpi=200)
+    fig, ax = plt.subplots(figsize=(12.4, 5.4), dpi=200)
     categories = ["Current Streaming Pipeline\n(Time-to-First-Audio)", "Sequential Baseline\n(Full Answer Before Audio)"]
     y = np.arange(len(categories))
     bar_h = 0.45
 
     s_stt = np.array([stt_ms, stt_ms])
+    s_nlu = np.array([nlu_ms, nlu_ms])
     s_rag = np.array([rag_sent1_ms, rag_total_ms])
     s_tts = np.array([piper_s1_ms, piper_full_ms])
 
-    ax.barh(y, s_stt, height=bar_h, label="1. STT (faster-whisper medium/cuda)", color="#EF4444", alpha=0.9)
-    ax.barh(y, s_rag, left=s_stt, height=bar_h, label="2. RAG (Retrieval + LLM to Sent 1 / Full)", color="#3B82F6", alpha=0.9)
-    ax.barh(y, s_tts, left=s_stt + s_rag, height=bar_h, label="3. Local Piper TTS (Sent 1 / Full)", color="#10B981", alpha=0.9)
+    ax.barh(y, s_stt, height=bar_h, label=f"1. STT ({stt_key})", color="#EF4444", alpha=0.9)
+    ax.barh(y, s_nlu, left=s_stt, height=bar_h, label="2. NLU + Split", color="#F59E0B", alpha=0.9)
+    ax.barh(y, s_rag, left=s_stt + s_nlu, height=bar_h, label="3. RAG (Retrieval + LLM to Sent 1 / Full)", color="#3B82F6", alpha=0.9)
+    ax.barh(y, s_tts, left=s_stt + s_nlu + s_rag, height=bar_h, label="4. Local Piper TTS (Sent 1 / Full)", color="#10B981", alpha=0.9)
 
     totals = [stream_total, seq_total]
     for idx, tot in enumerate(totals):
         ax.text(tot + 45, y[idx], f"{tot:.1f} ms ({tot/1000:.2f} s)", va="center", fontsize=10, fontweight="bold", color="#111827")
         ax.text(s_stt[idx] / 2, y[idx], f"{s_stt[idx]:.0f} ms\n({s_stt[idx]/tot*100:.1f}%)", va="center", ha="center", fontsize=8.5, color="white", fontweight="bold")
-        ax.text(s_stt[idx] + s_rag[idx] / 2, y[idx], f"{s_rag[idx]:.0f} ms\n({s_rag[idx]/tot*100:.1f}%)", va="center", ha="center", fontsize=8.5, color="white", fontweight="bold")
-        ax.text(s_stt[idx] + s_rag[idx] + s_tts[idx] / 2, y[idx], f"{s_tts[idx]:.0f}", va="center", ha="center", fontsize=8, color="white", fontweight="bold")
+        ax.text(s_stt[idx] + s_nlu[idx] + s_rag[idx] / 2, y[idx], f"{s_rag[idx]:.0f} ms\n({s_rag[idx]/tot*100:.1f}%)", va="center", ha="center", fontsize=8.5, color="white", fontweight="bold")
+        ax.text(s_stt[idx] + s_nlu[idx] + s_rag[idx] + s_tts[idx] / 2, y[idx], f"{s_tts[idx]:.0f}", va="center", ha="center", fontsize=8, color="white", fontweight="bold")
 
     ax.axvline(2000, color="#059669", linestyle="--", linewidth=1.5, label="Phase B Target Budget (< 2,000 ms E2E)")
     ax.set_yticks(y)
     ax.set_yticklabels(categories, fontsize=10, fontweight="bold")
     ax.set_xlabel("End-to-End Turnaround Latency (ms)", fontsize=10)
     ax.set_title("End-to-End Voice Turnaround Breakdown (Streaming vs Sequential)", fontsize=12.5, fontweight="bold")
-    ax.set_xlim(0, seq_total * 1.18)
+    ax.set_xlim(0, seq_total * 1.28)
     ax.grid(axis="x", linestyle="--", alpha=0.35)
-    ax.legend(loc="lower right", fontsize=8.5)
+    ax.legend(
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.18),
+        ncol=3,
+        fontsize=8.5,
+        frameon=True,
+    )
 
     plt.tight_layout()
     out = DOCS_DIR / "system_baseline_e2e_waterfall.png"
@@ -142,14 +162,16 @@ def plot_e2e_waterfall(by_name: dict) -> Path:
 
 
 def plot_pareto_and_startup(by_name: dict) -> Path:
-    stt_ms = by_name["faster-whisper (medium/cuda) Transcribe"]["mean"]
+    stt_key = _find_stt_key(by_name, "Transcribe", "faster-whisper (medium/cuda) Transcribe")
+    stt_init_key = _find_stt_key(by_name, "Init", "faster-whisper (medium) Init")
+    stt_ms = by_name[stt_key]["mean"]
     dense_ms = by_name["Dense Retrieval (Gemini Embed + Chroma)"]["mean"]
     rag_s1_ms = by_name["RAG Stream First Sentence Ready"]["mean"]
     llm_s1_delta = max(0.0, rag_s1_ms - dense_ms)
     tts_s1_ms = by_name["Local Piper TTS (Sentence 1 TTFA)"]["mean"]
 
     parts = [
-        ("STT (faster-whisper medium)", stt_ms),
+        ("STT (faster-whisper)", stt_ms),
         ("Dense Retrieval (Embed+Chroma)", dense_ms),
         ("LLM TTFT + Sent 1 Gen", llm_s1_delta),
         ("Local Piper TTS (Sent 1)", tts_s1_ms),
@@ -161,7 +183,7 @@ def plot_pareto_and_startup(by_name: dict) -> Path:
     cum_pct = np.cumsum(p_vals) / total * 100.0
 
     startup_items = [
-        ("faster-whisper Init", by_name["faster-whisper (medium) Init"]["mean"]),
+        ("faster-whisper Init", by_name[stt_init_key]["mean"]),
         ("Piper TTS Init", by_name["Local Piper TTS Init"]["mean"]),
         ("YOLOv8n Init", by_name["YOLOv8n Detector Init"]["mean"]),
         ("AdminRAG Init", by_name["AdministrativeRAG Init"]["mean"]),
@@ -188,7 +210,18 @@ def plot_pareto_and_startup(by_name: dict) -> Path:
     ax1_r.set_ylabel("Cumulative Share (%)", fontsize=10)
     ax1_r.set_ylim(0, 112)
     for xi, cp in zip(x, cum_pct):
-        ax1_r.text(xi, cp + 2.5, f"{cp:.1f}%", ha="center", fontsize=8, color="#111827")
+        ax1_r.annotate(
+            f"{cp:.1f}%",
+            xy=(xi, cp),
+            xytext=(0, 8),
+            textcoords="offset points",
+            ha="center",
+            va="bottom",
+            fontsize=8,
+            fontweight="bold",
+            color="#111827",
+            bbox=dict(boxstyle="round,pad=0.18", facecolor="white", edgecolor="#9CA3AF", alpha=0.92, linewidth=0.7),
+        )
 
     # Cold-Start
     s_labels = [s[0] for s in startup_items][::-1]
@@ -214,30 +247,60 @@ def plot_pareto_and_startup(by_name: dict) -> Path:
 
 
 def plot_before_after_comparison(base_map: dict, opt_map: dict) -> Path:
+    base_stt_key = _find_stt_key(base_map, "Transcribe", "faster-whisper (medium/cuda) Transcribe")
+    opt_stt_key = _find_stt_key(opt_map, "Transcribe", base_stt_key)
+    base_stt_init = _find_stt_key(base_map, "Init", "faster-whisper (medium) Init")
+
+    def _seq_boot_sum(m: dict, stt_init: str) -> float:
+        keys = [
+            "NLU (Guardrail+DST+Ambiguity) Init",
+            "Local Piper TTS Init",
+            stt_init,
+            "AdministrativeRAG Init",
+            "BM25Lite Index Build (from ChromaDB)",
+        ]
+        vals = [m[k]["mean"] for k in keys if k in m]
+        return sum(vals) if vals else 7639.8
+
+    seq_boot_ms = base_map.get("Pipeline Cold-Start (Sequential Total No-Vision)", {}).get(
+        "mean", _seq_boot_sum(base_map, base_stt_init)
+    )
+    base_stt_disp = base_stt_key.replace(" Transcribe", "")
+    opt_stt_disp = opt_stt_key.replace(" Transcribe", "")
+    stt_sub = base_stt_disp if base_stt_disp == opt_stt_disp else f"{base_stt_disp} vs {opt_stt_disp}"
+
+    has_opt_boot = "Pipeline Cold-Start (Parallel No-Vision)" in opt_map or "Pipeline Init (Parallel)" in opt_map
+    opt_boot_ms = opt_map.get("Pipeline Cold-Start (Parallel No-Vision)", {}).get(
+        "mean", opt_map.get("Pipeline Init (Parallel)", {}).get("mean", 3969.9)
+    )
+    has_3s_measured = "STT (3s User Query)" in base_map and "STT (3s User Query)" in opt_map
+    base_3s_ms = base_map.get("STT (3s User Query)", {}).get("mean", 664.5)
+    opt_3s_ms = opt_map.get("STT (3s User Query)", {}).get("mean", 253.5)
+
     labels = [
-        "Cold-Start (Pipeline Init)\n[Sequential vs Parallel]",
-        "STT (12s Audio)\n[medium b=5/vad vs b=2]",
-        "STT (3s User Query)\n[medium b=5 vs b=2 / small]",
+        "Cold-Start (Pipeline Init)\n[Sequential Sum vs Parallel]" if has_opt_boot else "Cold-Start (Pipeline Init)\n[Sequential Sum vs Phase B Ref]",
+        f"STT (12s Audio)\n[{stt_sub}]",
+        "STT (3s User Query)\n[Baseline vs Opt]" if has_3s_measured else "STT (3s User Query)\n[Phase B Measured Ref]",
         "RAG Turn (Cold Retrieval\n+ LLM Stream Total)",
         "RAG Turn (Cold vs\nFAQ Warm-Cache P50)",
-        "Local Piper TTS (Sent 1)\n[Mixed Baseline vs Opt]",
-        "Local Piper TTS (Full)\n[Mixed Baseline vs Opt]",
+        "Local Piper TTS (Sent 1)\n[Baseline vs Opt]",
+        "Local Piper TTS (Full)\n[Baseline vs Opt]",
     ]
     before_vals = [
-        7639.8,  # Sequential boot without Vision (Piper+Whisper+RAG+BM25+NLU)
-        base_map["faster-whisper (medium/cuda) Transcribe"]["mean"],
-        664.5,   # Measured medium beam=5 vad=True on 3s user queries
+        seq_boot_ms,
+        base_map[base_stt_key]["mean"],
+        base_3s_ms,
         base_map["RAG Stream Total (Retrieval + Full LLM)"]["mean"],
         base_map["RAG Stream Total (Retrieval + Full LLM)"]["mean"],
         base_map["Local Piper TTS (Sentence 1 TTFA)"]["mean"],
         base_map["Local Piper TTS (Full Answer)"]["mean"],
     ]
     after_vals = [
-        3969.9,  # Measured parallel VoiceAgentPipeline.__init__
-        opt_map["faster-whisper (medium/cuda) Transcribe"]["mean"],
-        253.5,   # Measured small beam=2 vad=False on 3s user queries (medium b=2 = 580ms)
+        opt_boot_ms,
+        opt_map[opt_stt_key]["mean"],
+        opt_3s_ms,
         opt_map["RAG Stream Total (Retrieval + Full LLM)"]["mean"],
-        opt_map["RAG Stream Total (Warm Cache)"]["p50"],
+        opt_map.get("RAG Stream Total (Warm Cache)", {}).get("p50", opt_map["RAG Stream Total (Retrieval + Full LLM)"]["p50"]),
         opt_map["Local Piper TTS (Sentence 1 TTFA)"]["mean"],
         opt_map["Local Piper TTS (Full Answer)"]["mean"],
     ]

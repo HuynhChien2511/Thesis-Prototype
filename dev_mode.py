@@ -7,6 +7,7 @@ Chuyên dụng cho các buổi Báo cáo Tiến độ, Thuyết trình Hội đ�
   4. Phụ đề tiếng Việt hiển thị câu hỏi công dân & lời đáp robot theo thời gian thực.
   5. Nhận diện phím tắt NGAY TỨC THÌ từ cả cửa sổ Camera lẫn Terminal!
 """
+import io
 import sys
 import time
 import threading
@@ -19,11 +20,13 @@ if str(PROTOTYPE_DIR) not in sys.path:
     sys.path.append(str(PROTOTYPE_DIR))
 
 # Đảm bảo UTF-8 console trên Windows
-if sys.stdout.encoding != 'utf-8':
+if getattr(sys.stdout, "encoding", None) != "utf-8":
     try:
-        sys.stdout.reconfigure(encoding='utf-8')
-        sys.stderr.reconfigure(encoding='utf-8')
-    except AttributeError:
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8")
+        if hasattr(sys.stderr, "reconfigure"):
+            sys.stderr.reconfigure(encoding="utf-8")
+    except (AttributeError, ValueError, io.UnsupportedOperation, OSError):
         pass
 
 import cv2
@@ -44,8 +47,8 @@ SAMPLE_DEMO_QUERIES = {
     "d": ("Hỏi đáp Thị giác Camera (Gemini Multimodal VQA)", "Trước mặt tôi có gì vậy robot?"),
     "5": ("Tra cứu Thời tiết (Web Fallback Đời sống)", "Thời tiết hôm nay như thế nào?"),
     "e": ("Tra cứu Thời tiết (Web Fallback Đời sống)", "Thời tiết hôm nay như thế nào?"),
-    "6": ("Hỏi Mơ hồ (Ambiguity Clarification Rule of Three)", "Tôi muốn làm thẻ căn cước"),
-    "f": ("Hỏi Mơ hồ (Ambiguity Clarification Rule of Three)", "Tôi muốn làm thẻ căn cước")
+    "6": ("Hỏi Mơ hồ (Ambiguity Clarification Rule of Three)", "Làm cái này hết bao nhiêu tiền?"),
+    "f": ("Hỏi Mơ hồ (Ambiguity Clarification Rule of Three)", "Làm cái này hết bao nhiêu tiền?")
 }
 
 
@@ -86,7 +89,7 @@ class DevModeDashboard:
         self.fps_timer = time.time()
         
         self._action_lock = threading.Lock()
-        self._telemetry_lock = threading.Lock()
+        self._telemetry_lock = getattr(self.pipeline, "_telemetry_lock", None) or threading.Lock()
         self._mic_lock = threading.Lock()
         self._mic_stop_event: Optional[threading.Event] = None
 
@@ -99,8 +102,8 @@ class DevModeDashboard:
                 return
         if self.pipeline.tts.is_speaking():
             self.pipeline.interrupt_speaking_on_barge_in(reason="hud_spacebar")
-            # Đợi worker cũ nhả _action_lock ngắn (<= 60ms) để nối mic liền mạch
-            deadline = time.monotonic() + 0.12
+            # Chờ worker cũ kịp thoát sau khi ngắt loa (tối đa 0.6s) để nối mic liền mạch không rơi lượt
+            deadline = time.monotonic() + 0.6
             while time.monotonic() < deadline and (self._action_lock.locked() or self.pipeline.is_busy()):
                 time.sleep(0.01)
         self._dispatch_action("mic")
@@ -149,20 +152,24 @@ class DevModeDashboard:
                     stop_ev = precreated_mic_stop if precreated_mic_stop is not None else threading.Event()
                     with self._mic_lock:
                         self._mic_stop_event = stop_ev
-                    self.pipeline.telemetry["status"] = "LISTENING"
+                    with self._telemetry_lock:
+                        self.pipeline.telemetry["status"] = "LISTENING"
                     print("\n" + "=" * 60)
                     print(" [🎙️ PUSH-TO-TALK ĐANG THU ÂM] Hãy nói vào micro...")
                     print(" (Bấm [Space] trên cửa sổ HUD lần nữa hoặc ngừng nói 1.8s để xử lý)")
                     print("=" * 60)
                     try:
+                        self.pipeline._is_listening = True
                         audio = self.pipeline.recorder.record_until_event(stop_ev, silence_duration=1.8)
                     finally:
+                        self.pipeline._is_listening = False
                         with self._mic_lock:
                             self._mic_stop_event = None
                     if len(audio) > 0:
                         self.pipeline.process_audio(audio, speak=self.pipeline.tts_enabled)
                     else:
-                        self.pipeline.telemetry["status"] = "STANDBY"
+                        with self._telemetry_lock:
+                            self.pipeline.telemetry["status"] = "STANDBY"
                         print("[!] Không thu được tín hiệu âm thanh.")
                 elif action_type == "receptionist":
                     print("\n[👀 BẬT CHẾ ĐỘ LỄ TÂN] Robot đang quan sát camera để chào hỏi...")
@@ -172,6 +179,9 @@ class DevModeDashboard:
                     print("\n[⏸️ ĐÃ TẠM DỪNG CHÀO HỎI CHỦ ĐỘNG]")
             except Exception as e:
                 print(f"[❌ LỖI THỰC THI]: {e}")
+                with self._telemetry_lock:
+                    if self.pipeline.telemetry.get("status") == "LISTENING":
+                        self.pipeline.telemetry["status"] = "STANDBY"
             finally:
                 self._action_lock.release()
 
@@ -234,7 +244,7 @@ class DevModeDashboard:
         print("     • [Phím 3 / c] : Demo Tán gẫu 'Có người yêu chưa?' (Guardrail 0.09ms)")
         print("     • [Phím 4 / d] : Demo Thị giác 'Trước mặt tôi có gì?' (Gemini Vision)")
         print("     • [Phím 5 / e] : Demo Tra cứu Thời tiết hôm nay")
-        print("     • [Phím 6 / f] : Demo Hỏi Mơ hồ 'Tôi muốn làm căn cước' (Clarification Rule of Three)")
+        print("     • [Phím 6 / f] : Demo Hỏi Mơ hồ 'Làm cái này hết bao nhiêu tiền?' (Clarification Rule of Three)")
         print("     • [Phím L]     : Bật chế độ Lễ tân chào hỏi")
         print("     • [Phím Q/ESC] : Thoát chương trình")
         print("=" * 75)

@@ -44,6 +44,9 @@ data/*.mp3
 *.wav
 *.mp3
 !data/sample_test_speech.mp3
+!data/bench_audio/
+!data/bench_audio/*.wav
+!data/bench_audio/*.mp3
 
 # 6. LOGS & TỆP TẠM HỆ THỐNG
 *.log
@@ -55,7 +58,6 @@ scratch/
 .matplotlib/
 .matplotlib_cache/
 data/mpl_cache/
-data/bench_audio/
 *.sqlite3-wal
 *.sqlite3-shm
 

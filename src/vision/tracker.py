@@ -48,6 +48,7 @@ class TrackedPerson:
     _pred_bbox: Optional[List[float]] = None
     _last_obs_cx: Optional[float] = None
     _last_obs_cy: Optional[float] = None
+    _last_obs_time: Optional[float] = None
 
 
 class PersonTracker:
@@ -128,11 +129,11 @@ class PersonTracker:
             # Trong hệ tọa độ ROS: quay trái (omega_z > 0) làm đối tượng tĩnh dịch sang phải (+delta_x)
             delta_x = omega_z * dt * (frame_width / max(0.1, hfov_rad))
 
-            if abs(delta_x) >= 1.0:
+            if abs(delta_x) >= 0.25:
                 for track in self.active_tracks.values():
                     track.bbox = self._compensate_bbox_for_rotation(track.bbox, delta_x, frame_width)
                     if track._last_obs_cx is not None:
-                        track._last_obs_cx = max(0.0, min(float(frame_width), track._last_obs_cx + delta_x))
+                        track._last_obs_cx = track._last_obs_cx + delta_x
 
             # Bước dự đoán Kalman 2D (Constant-Velocity) trước khi ghép cặp IoU
             eff_dt = dt if dt >= 0.015 else (1.0 / 30.0)
@@ -210,7 +211,8 @@ class PersonTracker:
                     new_box = det["bbox"]
                     new_cx = 0.5 * (new_box[0] + new_box[2])
                     new_cy = 0.5 * (new_box[1] + new_box[3])
-                    step_dt = max(eff_dt, eff_dt * (track.missing_frames + 1))
+                    raw_elapsed = (now - track._last_obs_time) if track._last_obs_time is not None else 0.0
+                    step_dt = min(1.0, raw_elapsed) if raw_elapsed >= 0.015 else max(eff_dt, eff_dt * (track.missing_frames + 1))
                     meas_vx = (new_cx - prev_cx) / step_dt
                     meas_vy = (new_cy - prev_cy) / step_dt
                     alpha_v = 0.65 if track._kf_updates >= 1 else 1.0
@@ -220,6 +222,7 @@ class PersonTracker:
                     track._pred_bbox = None
                     track._last_obs_cx = new_cx
                     track._last_obs_cy = new_cy
+                    track._last_obs_time = now
 
                     track.bbox = new_box
                     track.area_ratio = det.get("area_ratio", 0.0)
@@ -237,10 +240,14 @@ class PersonTracker:
                     matched_tracks.add(t_id)
                     matched_detections.add(d_idx)
 
-            # Xử lý các Track cũ không tìm thấy trong khung hình này
+            # Xử lý các Track cũ không tìm thấy trong khung hình này (vẫn Kalman coasting dù còn người khác)
             for t_id, track in list(self.active_tracks.items()):
                 if t_id not in matched_tracks:
                     track.missing_frames += 1
+                    if track._kf_updates >= 2 and track._pred_bbox is not None and track.missing_frames <= 3:
+                        track.bbox = track._pred_bbox
+                        track._vx *= 0.85
+                        track._vy *= 0.85
                     if track.missing_frames > self.max_missing_frames:
                         del self.active_tracks[t_id]
 
@@ -269,6 +276,7 @@ class PersonTracker:
                         is_greeted=is_already_greeted,
                         _last_obs_cx=0.5 * (d_box[0] + d_box[2]),
                         _last_obs_cy=0.5 * (d_box[1] + d_box[3]),
+                        _last_obs_time=now,
                     )
                     self.active_tracks[new_id] = new_track
 

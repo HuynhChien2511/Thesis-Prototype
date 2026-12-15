@@ -45,19 +45,22 @@ class TestLocalTTS(unittest.TestCase):
         self.assertIsInstance(status["windows_sapi"]["available"], bool)
 
     def test_local_tts_synthesize_speech(self):
-        """TC-L02: Kiểm tra tổng hợp câu nói cục bộ thật (không chấp nhận lọt âm chuông nếu có engine thật)."""
-        status = self.engine.get_status()
+        """TC-L02: Kiểm tra luồng tổng hợp câu nói cục bộ bằng Piper giả lập cô lập (không chạm ONNX/COM live)."""
         text = "Thủ tục cấp thẻ căn cước tại bộ phận Một cửa."
         out_file = self.tmp_root / "test_unit_local.wav"
 
-        res = self.engine.synthesize(text, output_path=out_file)
+        def fake_piper(_txt, target_path, pre_normalized=False):
+            Path(target_path).write_bytes(b"RIFF" + b"\x00" * 1024)
+            return True
+
+        with patch.object(self.engine, "_check_piper_availability", return_value=True), \
+             patch.object(self.engine, "synthesize_piper", side_effect=fake_piper):
+            res = self.engine.synthesize(text, output_path=out_file)
         self.assertIsNotNone(res["audio_path"])
         self.assertTrue(Path(res["audio_path"]).exists())
         self.assertGreater(Path(res["audio_path"]).stat().st_size, 500)
-        if status["piper_onnx"]["available"] or status["windows_sapi"]["available"]:
-            self.assertIn(res["engine"], ["piper_onnx", "windows_sapi"])
-        else:
-            self.assertEqual(res["engine"], "offline_chime")
+        self.assertEqual(res["engine"], "piper_onnx")
+        self.assertFalse(res.get("is_fallback", True))
 
     def test_local_tts_empty_text(self):
         """TC-L03: Kiểm tra xử lý an toàn khi đầu vào rỗng."""
@@ -67,15 +70,19 @@ class TestLocalTTS(unittest.TestCase):
         self.assertEqual(res["engine"], "none")
 
     def test_text_to_speech_local_mode(self):
-        """TC-L04: Kiểm tra TextToSpeech hoạt động ở chế độ thuần Offline trong thư mục tạm."""
-        status = self.tts.local_engine.get_status()
+        """TC-L04: Kiểm tra TextToSpeech hoạt động ở chế độ thuần Offline trong thư mục tạm (cô lập)."""
         out_file = self.tmp_root / "test_unit_tts_local.wav"
 
-        res = self.tts.synthesize("Xin chào công dân", output_path=out_file)
+        def fake_piper(_txt, target_path, pre_normalized=False):
+            Path(target_path).write_bytes(b"RIFF" + b"\x00" * 1024)
+            return True
+
+        with patch.object(self.tts.local_engine, "_check_piper_availability", return_value=True), \
+             patch.object(self.tts.local_engine, "synthesize_piper", side_effect=fake_piper):
+            res = self.tts.synthesize("Xin chào công dân", output_path=out_file)
         self.assertIsNotNone(res["audio_path"])
         self.assertTrue(Path(res["audio_path"]).exists())
-        if status["piper_onnx"]["available"] or status["windows_sapi"]["available"]:
-            self.assertIn(res.get("engine"), ["piper_onnx", "windows_sapi"])
+        self.assertEqual(res.get("engine"), "piper_onnx")
 
     def test_hybrid_auto_switch_on_edge_failure(self):
         """TC-L05: Kiểm tra cơ chế Hybrid gọi Edge thật (mock Communicate lỗi mạng) rồi tự chuyển sang Local TTS."""
@@ -181,14 +188,16 @@ class TestLocalTTS(unittest.TestCase):
         self.assertGreater(len(long_text), 170)
 
         with patch.object(local_tts_mod, "DATA_DIR", self.tmp_root), \
-             patch.object(engine, "_check_piper_availability", return_value=True):
+             patch.object(engine, "_check_piper_availability", return_value=True), \
+             patch.object(local_tts_mod, "cleanup_tts_cache", return_value=0):
             r1 = engine.synthesize(long_text, output_path=None, pre_normalized=True)
             r2 = engine.synthesize(long_text, output_path=None, pre_normalized=True)
 
-        self.assertEqual(fake_voice.calls, 1)
-        self.assertNotEqual(r1["audio_path"], r2["audio_path"])
-        self.assertTrue(Path(r1["audio_path"]).exists())
-        self.assertTrue(Path(r2["audio_path"]).exists())
+            self.assertEqual(fake_voice.calls, 1)
+            self.assertNotEqual(r1["audio_path"], r2["audio_path"])
+            self.assertTrue(Path(r1["audio_path"]).exists())
+            self.assertTrue(Path(r2["audio_path"]).exists())
+            self.assertEqual(Path(r1["audio_path"]).parent, self.tmp_root)
 
 
 if __name__ == "__main__":

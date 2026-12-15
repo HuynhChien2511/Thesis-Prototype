@@ -69,7 +69,9 @@ class TestNegativeAndStress(unittest.TestCase):
 
     def test_3_gemini_api_network_failure_graceful_degradation(self):
         """3. [FAULT INJECTION] Giả lập API Gemini đám mây chết (503 Service Unavailable) -> Suy thoái mềm."""
-        with patch("src.pipeline.AudioRecorder"), \
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="test_neg_") as td, \
+             patch("src.pipeline.AudioRecorder"), \
              patch("src.pipeline.SpeechToText"), \
              patch("src.pipeline.VideoCaptureThread"), \
              patch("src.pipeline.ObjectDetector"), \
@@ -82,16 +84,18 @@ class TestNegativeAndStress(unittest.TestCase):
                 tts_enabled=False,
                 vision_enabled=False,
                 ros_enabled=False,
+                session_db_path=Path(td) / "sessions.sqlite3",
             )
-
-            # Tiêm lỗi mạng vào Não bộ RAG
-            with patch.object(pipeline.rag, "query", side_effect=Exception("Gemini API Error 503: Service Unavailable")):
-                # Khi RAG sập, pipeline bắt buộc phải bắt ngoại lệ an toàn và trả về phản hồi error lịch sự
-                res = pipeline.process_text("Làm căn cước ở đâu?", speak=False)
-                self.assertEqual(res["source_type"], "error")
-                self.assertFalse(res["found_in_docs"])
-                self.assertIn("gián đoạn", res["answer"].lower())
-            pipeline.cleanup()
+            try:
+                # Tiêm lỗi mạng vào Não bộ RAG
+                with patch.object(pipeline.rag, "query", side_effect=Exception("Gemini API Error 503: Service Unavailable")):
+                    # Khi RAG sập, pipeline bắt buộc phải bắt ngoại lệ an toàn và trả về phản hồi error lịch sự
+                    res = pipeline.process_text("Làm căn cước ở đâu?", speak=False)
+                    self.assertEqual(res["source_type"], "error")
+                    self.assertFalse(res["found_in_docs"])
+                    self.assertIn("gián đoạn", res["answer"].lower())
+            finally:
+                pipeline.cleanup()
 
     def test_4_camera_hardware_disconnect_handling(self):
         """4. [FAULT INJECTION] Giả lập camera USB bị tuột dây giữa chừng -> Không sập luồng thị giác."""
@@ -121,7 +125,11 @@ class TestNegativeAndStress(unittest.TestCase):
         Kiểm tra VoiceAgentPipeline hỗ trợ Full-Duplex Barge-in ngắt phát âm thanh < 50ms
         khi người dùng nói chen ngang hoặc bấm phím ngắt.
         """
-        with patch("src.pipeline.AudioRecorder"), \
+        import tempfile
+        from src.audio.tts import TextToSpeech
+
+        with tempfile.TemporaryDirectory(prefix="test_neg6_") as td, \
+             patch("src.pipeline.AudioRecorder"), \
              patch("src.pipeline.SpeechToText"), \
              patch("src.pipeline.VideoCaptureThread"), \
              patch("src.pipeline.ObjectDetector"), \
@@ -129,23 +137,26 @@ class TestNegativeAndStress(unittest.TestCase):
              patch("src.rag.retriever.get_embedding_model"), \
              patch("src.rag.retriever.Chroma"), \
              patch("src.rag.retriever.get_llm_model"):
-            mock_tts_inst = MockTTS.return_value
-            mock_tts_inst.interrupt.return_value = 1.2
+            real_tts = TextToSpeech(engine_mode="local", init_audio=False)
+            MockTTS.return_value = real_tts
             pipeline = VoiceAgentPipeline(
                 record_mode="ptt",
                 tts_enabled=True,
                 vision_enabled=False,
                 ros_enabled=False,
+                session_db_path=Path(td) / "sessions.sqlite3",
             )
             try:
                 self.assertTrue(hasattr(pipeline, "interrupt_speaking_on_barge_in"))
+                real_tts._is_playing_event.set()
                 stop_ms = pipeline.interrupt_speaking_on_barge_in(reason="unit_test")
                 self.assertLess(stop_ms, 50.0)
                 self.assertTrue(pipeline._barge_in_event.is_set())
+                self.assertFalse(real_tts._is_playing_event.is_set())
                 self.assertEqual(pipeline.telemetry["status"], "BARGE_IN_INTERRUPTED")
                 self.assertEqual(pipeline.telemetry["barge_in_count"], 1)
-                mock_tts_inst.interrupt.assert_called_once()
             finally:
+                real_tts.stop()
                 pipeline.cleanup()
 
     @unittest.expectedFailure

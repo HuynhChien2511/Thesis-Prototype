@@ -366,6 +366,7 @@ class TestROS2BridgeRuntime(unittest.TestCase):
             f"http://127.0.0.1:{self.port}/api/cmd_vel",
             data='{"linear_x": NaN, "angular_z": 0.0, "duration_sec": 0.5}',
             headers={"Content-Type": "application/json"},
+            proxies={"http": None, "https": None},
             timeout=2.0,
         )
         self.assertEqual(r_nan.status_code, 400)
@@ -377,11 +378,19 @@ class TestROS2BridgeRuntime(unittest.TestCase):
         auth_port = auth_runner.start(wait_timeout=5.0)
         try:
             # 1) Không có token -> /health vẫn mở để kiểm tra sống, nhưng REST điều khiển và /ws phải chặn 401
-            r_health = requests.get(f"http://127.0.0.1:{auth_port}/health", timeout=2.0)
+            r_health = requests.get(
+                f"http://127.0.0.1:{auth_port}/health",
+                proxies={"http": None, "https": None},
+                timeout=2.0,
+            )
             self.assertEqual(r_health.status_code, 200)
             self.assertTrue(r_health.json()["auth_required"])
 
-            r_unauth = requests.post(f"http://127.0.0.1:{auth_port}/api/stop", timeout=2.0)
+            r_unauth = requests.post(
+                f"http://127.0.0.1:{auth_port}/api/stop",
+                proxies={"http": None, "https": None},
+                timeout=2.0,
+            )
             self.assertEqual(r_unauth.status_code, 401)
 
             async def _auth_and_collision():
@@ -559,6 +568,32 @@ class TestROS2BridgeRuntime(unittest.TestCase):
         nav = parse_robot_voice_command("Dẫn tôi tới phòng một cửa")
         self.assertIsNotNone(nav)
         self.assertEqual(nav["intent"], "navigate_to_pose")
+
+    def test_14_stt_homophone_and_clipped_waypoint_resilience(self):
+        # 1) Lỗi thanh điệu Whisper: 'dẫn tối đến phòng một.' ('tối' ~ 'tôi' + rớt chữ 'cửa')
+        stt_clipped = parse_robot_voice_command("Xin chào, dẫn tối đến phòng một.")
+        self.assertIsNotNone(stt_clipped)
+        self.assertEqual(stt_clipped["intent"], "navigate_to_pose")
+        self.assertEqual(stt_clipped["target_name"], "phong_mot_cua")
+
+        # 2) Lỗi STT rớt 'dẫn tôi' thành tiền tố xã giao dài trước 'đến phòng một cửa'
+        stt_garbled_lead = parse_robot_voice_command("Xin chào và chào tất cả các bạn đến phòng một cửa.")
+        self.assertIsNotNone(stt_garbled_lead)
+        self.assertEqual(stt_garbled_lead["intent"], "navigate_to_pose")
+        self.assertEqual(stt_garbled_lead["target_name"], "phong_mot_cua")
+
+        # 3) Lỗi STT 'dẫn tối đến chỗ nộp với' kèm ngữ cảnh thủ tục vẫn suy luận đúng
+        stt_ctx = parse_robot_voice_command(
+            "Dẫn tối đến chỗ nộp với",
+            context={"procedure_counter": "Phòng Công chứng"},
+        )
+        self.assertIsNotNone(stt_ctx)
+        self.assertEqual(stt_ctx["intent"], "navigate_to_pose")
+        self.assertEqual(stt_ctx["target_name"], "phong_cong_chung")
+
+        # 4) Câu hỏi thủ tục có 'đến phòng một' vẫn KHÔNG kích hoạt nhầm robot
+        self.assertIsNone(parse_robot_voice_command("Đăng ký kết hôn có cần đến phòng một cửa không?"))
+        self.assertIsNone(parse_robot_voice_command("Nộp hồ sơ đến phòng một gồm những gì?"))
 
 
 if __name__ == "__main__":

@@ -12,7 +12,9 @@ Các chế độ chạy:
   - python demo_streaming_tts.py --play       # Chế độ phát âm thanh thực tế qua Edge-TTS ra loa máy tính
   - python demo_streaming_tts.py --silent     # Chế độ gọi Edge-TTS trực tuyến nhưng không phát ra loa
 """
+import io
 import sys
+import tempfile
 import time
 import argparse
 from pathlib import Path
@@ -21,9 +23,11 @@ from unittest.mock import patch
 # Đảm bảo UTF-8 console trên Windows
 if sys.stdout.encoding != 'utf-8':
     try:
-        sys.stdout.reconfigure(encoding='utf-8')
-        sys.stderr.reconfigure(encoding='utf-8')
-    except AttributeError:
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding='utf-8')
+        if hasattr(sys.stderr, "reconfigure"):
+            sys.stderr.reconfigure(encoding='utf-8')
+    except (AttributeError, ValueError, io.UnsupportedOperation, OSError):
         pass
 
 PROTOTYPE_DIR = Path(__file__).resolve().parent
@@ -59,54 +63,59 @@ def run_streaming_demo(play_audio: bool = False, simulate: bool = False):
     # BƯỚC 2: Khởi tạo TTS Engine
     print("\n[BƯỚC 2/4] 🗣️  Khởi tạo bộ tổng hợp giọng nói (Edge-TTS vi-VN-HoaiMyNeural)...")
     tts = TextToSpeech(engine_mode="hybrid" if simulate else None)
-    chime_path = generate_offline_chime()
+    with tempfile.TemporaryDirectory(prefix="demo_stts_") as td:
+        chime_path = generate_offline_chime(Path(td) / "demo_chime.wav")
 
-    ttfa_recorded = None
+        ttfa_recorded = None
 
-    def on_first_audio_event(ttfa_val):
-        nonlocal ttfa_recorded
-        ttfa_recorded = ttfa_val
-        print(f"\n[⚡ SỰ KIỆN TTFA] Âm thanh câu 1 đã sẵn sàng sau: {ttfa_val:.2f}s! Kích hoạt phát câu 1 ngay lập tức!")
+        def on_first_audio_event(ttfa_val):
+            nonlocal ttfa_recorded
+            ttfa_recorded = ttfa_val
+            print(f"\n[⚡ SỰ KIỆN TTFA] Âm thanh câu 1 đã sẵn sàng sau: {ttfa_val:.2f}s! Kích hoạt phát câu 1 ngay lập tức!")
 
-    # BƯỚC 3 & 4: Thực thi Streaming TTS gối đầu
-    print("\n[BƯỚC 3/4] 🚀 Kích hoạt luồng Sentence-Boundary Streaming TTS (Pipelined Queue)...")
+        # BƯỚC 3 & 4: Thực thi Streaming TTS gối đầu
+        print("\n[BƯỚC 3/4] 🚀 Kích hoạt luồng Sentence-Boundary Streaming TTS (Pipelined Queue)...")
 
-    if simulate:
-        # Trong chế độ mô phỏng kiểm chuẩn:
-        # Giả lập synthesis câu 1 trong 0.45s, các câu sau tổng hợp ngầm 0.35s
-        synth_counter = 0
-        def mock_synth(text_clause, *args, **kwargs):
-            nonlocal synth_counter
-            synth_counter += 1
-            idx = synth_counter
-            sim_delay = 0.45 if idx == 1 else 0.35
-            time.sleep(sim_delay)
-            print(f"    ⚙️  [Luồng ngầm] Hoàn tất tổng hợp Câu {idx} ({sim_delay}s) -> Đẩy vào audio_queue (FIFO)")
-            return {
-                "audio_path": chime_path,
-                "cleaned_text": text_clause,
-                "latency_sec": sim_delay,
-                "is_fallback": False,
-            }
+        try:
+            if simulate:
+                # Trong chế độ mô phỏng kiểm chuẩn:
+                # Giả lập synthesis câu 1 trong 0.45s, các câu sau tổng hợp ngầm 0.35s
+                synth_counter = 0
 
-        with patch.object(tts, "synthesize", side_effect=mock_synth), \
-             patch.object(tts, "play") as mock_play:
-            res = tts.speak_streaming(
-                SAMPLE_ADMINISTRATIVE_RESPONSE,
-                on_first_audio_callback=on_first_audio_event,
-                block=True,
-                play_audio=True
-            )
-            # Ghi nhận số lần gọi phát âm
-            played_count = mock_play.call_count
-    else:
-        res = tts.speak_streaming(
-            SAMPLE_ADMINISTRATIVE_RESPONSE,
-            on_first_audio_callback=on_first_audio_event,
-            block=True,
-            play_audio=play_audio
-        )
-        played_count = len(sentences)
+                def mock_synth(text_clause, *args, **kwargs):
+                    nonlocal synth_counter
+                    synth_counter += 1
+                    idx = synth_counter
+                    sim_delay = 0.45 if idx == 1 else 0.35
+                    time.sleep(sim_delay)
+                    print(f"    ⚙️  [Luồng ngầm] Hoàn tất tổng hợp Câu {idx} ({sim_delay}s) -> Đẩy vào audio_queue (FIFO)")
+                    return {
+                        "audio_path": chime_path,
+                        "cleaned_text": text_clause,
+                        "latency_sec": sim_delay,
+                        "is_fallback": False,
+                    }
+
+                with patch.object(tts, "synthesize", side_effect=mock_synth), \
+                     patch.object(tts, "play") as mock_play:
+                    res = tts.speak_streaming(
+                        SAMPLE_ADMINISTRATIVE_RESPONSE,
+                        on_first_audio_callback=on_first_audio_event,
+                        block=True,
+                        play_audio=True
+                    )
+                    # Ghi nhận số lần gọi phát âm
+                    played_count = mock_play.call_count
+            else:
+                res = tts.speak_streaming(
+                    SAMPLE_ADMINISTRATIVE_RESPONSE,
+                    on_first_audio_callback=on_first_audio_event,
+                    block=True,
+                    play_audio=play_audio
+                )
+                played_count = len(sentences) if play_audio else 0
+        finally:
+            tts.stop()
 
     t_total = time.time() - t_start
 

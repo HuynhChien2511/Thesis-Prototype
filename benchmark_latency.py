@@ -14,6 +14,7 @@ Xuất các sản phẩm:
   3. Biểu đồ phân phối thống kê: docs/latency_distribution_boxplot.png
   4. Báo cáo thẩm định: docs/latency_validation_report.md
 """
+import io
 import os
 import sys
 import time
@@ -27,16 +28,18 @@ from typing import List, Dict, Any
 # Đảm bảo UTF-8 console trên Windows
 if sys.stdout.encoding != 'utf-8':
     try:
-        sys.stdout.reconfigure(encoding='utf-8')
-        sys.stderr.reconfigure(encoding='utf-8')
-    except AttributeError:
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding='utf-8')
+        if hasattr(sys.stderr, "reconfigure"):
+            sys.stderr.reconfigure(encoding='utf-8')
+    except (AttributeError, ValueError, io.UnsupportedOperation, OSError):
         pass
 
 PROTOTYPE_DIR = Path(__file__).resolve().parent
 DOCS_DIR = PROTOTYPE_DIR / "docs"
 DOCS_DIR.mkdir(parents=True, exist_ok=True)
 
-# 30 Câu trả lời hành chính công thực tế đa dạng từ 10 thủ tục
+# 30 Câu trả lời hành chính công thực tế đa dạng từ các thủ tục (12 thủ tục chuẩn)
 BENCHMARK_QUERIES = [
     {
         "id": 1,
@@ -225,6 +228,7 @@ def run_benchmark(mode: str = "analytical"):
 
         with tempfile.TemporaryDirectory(prefix="bench_piper_") as tmp_dir:
             tmp_root = Path(tmp_dir)
+            local_tts.synthesize(BENCHMARK_QUERIES[0]["text"], tmp_root / "_warmup.wav")
             for item in BENCHMARK_QUERIES:
                 qid = item["id"]
                 proc = item["procedure"]
@@ -524,7 +528,7 @@ def run_benchmark(mode: str = "analytical"):
         "",
         "## 5. KẾT LUẬN THẨM ĐỊNH",
         "",
-        "1. **Hiệu quả giảm trễ vượt trội:** Cơ chế phân đoạn câu và phát gối đầu (Sentence-Boundary Streaming TTS) đã rút ngắn thời gian phản hồi âm thanh từ mức trung bình **4.5s** xuống chỉ còn **1.1s - 1.3s**, mang lại trải nghiệm tương tác giọng nói tức thì cho người dân.",
+        f"1. **Hiệu quả giảm trễ vượt trội:** Cơ chế phân đoạn câu và phát gối đầu (Sentence-Boundary Streaming TTS) đã rút ngắn thời gian phản hồi âm thanh trung bình từ **{seq_stats['mean']}s** xuống còn **{ttfa_stats['mean']}s** (giảm **{imp_stats['mean']}%**), mang lại trải nghiệm tương tác giọng nói tức thì cho người dân.",
         "2. **Tính ổn định của luồng âm thanh:** Nhờ hàng đợi luồng `audio_queue` bất đồng bộ, các câu sau được nạp sẵn vào bộ nhớ đệm trong lúc loa đang phát câu trước, đảm bảo âm thanh liên tục không xuất hiện khoảng lặng (zero stutter).",
         "3. **Đáp ứng trọn vẹn yêu cầu thẩm định:** Kết quả thực nghiệm 30 lượt chạy độc lập đã kiểm chứng định lượng chính xác 100% các luận điểm khoa học theo yêu cầu của GVHD TS. Lê Thanh Lành."
     ])

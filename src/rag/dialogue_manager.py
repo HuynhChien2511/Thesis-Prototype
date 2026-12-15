@@ -29,52 +29,90 @@ class SessionState:
     AWAITING_CLARIFICATION = "AWAITING_CLARIFICATION"
 
 
-_PROCEDURE_KEYWORDS: Dict[str, str] = {
-    "thẻ căn cước": "thẻ căn cước",
-    "căn cước": "căn cước",
+_RAW_PROCEDURE_KEYWORDS: Dict[str, str] = {
+    "giấy xác nhận tình trạng hôn nhân": "xác nhận tình trạng hôn nhân",
+    "xác nhận tình trạng hôn nhân": "xác nhận tình trạng hôn nhân",
+    "xác nhận độc thân": "xác nhận tình trạng hôn nhân",
+    "tình trạng hôn nhân": "xác nhận tình trạng hôn nhân",
+    "giấy phép lái xe": "cấp đổi giấy phép lái xe",
+    "đăng ký thường trú": "đăng ký thường trú",
+    "đăng ký tạm trú": "đăng ký tạm trú",
     "đăng ký kết hôn": "đăng ký kết hôn",
+    "giấy khai sinh": "đăng ký khai sinh",
+    "giấy chứng tử": "đăng ký khai tử",
+    "bảo hiểm y tế": "cấp lại thẻ bảo hiểm y tế",
+    "hộ kinh doanh": "đăng ký hộ kinh doanh",
+    "thẻ căn cước": "thẻ căn cước",
+    "đăng ký xe": "đăng ký xe",
+    "cà vẹt xe": "đăng ký xe",
+    "bằng lái xe": "cấp đổi giấy phép lái xe",
+    "thẻ bhyt": "cấp lại thẻ bảo hiểm y tế",
+    "chứng thực": "chứng thực bản sao",
+    "công chứng": "chứng thực bản sao",
+    "thường trú": "đăng ký thường trú",
+    "căn cước": "căn cước",
     "kết hôn": "đăng ký kết hôn",
+    "đăng ký khai sinh": "đăng ký khai sinh",
+    "đăng ký khai tử": "đăng ký khai tử",
+    "cấp hộ chiếu": "cấp hộ chiếu",
     "khai sinh": "đăng ký khai sinh",
     "khai tử": "đăng ký khai tử",
+    "chứng tử": "đăng ký khai tử",
     "tạm trú": "đăng ký tạm trú",
-    "thường trú": "đăng ký thường trú",
     "hộ chiếu": "cấp hộ chiếu",
-    "visa": "thủ tục visa",
-    "sổ đỏ": "sang tên sổ đỏ",
-    "đất đai": "thủ tục đất đai",
-    "chứng thực": "chứng thực bản sao",
-    "sao y": "chứng thực bản sao",
-    "công chứng": "chứng thực bản sao",
-    "tình trạng hôn nhân": "xác nhận tình trạng hôn nhân",
-    "độc thân": "xác nhận tình trạng hôn nhân",
-    "giấy phép lái xe": "cấp đổi giấy phép lái xe",
+    "passport": "cấp hộ chiếu",
     "bằng lái": "cấp đổi giấy phép lái xe",
-    "gplx": "cấp đổi giấy phép lái xe",
-    "hộ kinh doanh": "đăng ký hộ kinh doanh",
-    "bảo hiểm y tế": "cấp lại thẻ bảo hiểm y tế",
-    "thẻ bhyt": "cấp lại thẻ bảo hiểm y tế",
+    "độc thân": "xác nhận tình trạng hôn nhân",
+    "đất đai": "thủ tục đất đai",
+    "sổ đỏ": "sang tên sổ đỏ",
+    "sao y": "chứng thực bản sao",
     "bhyt": "cấp lại thẻ bảo hiểm y tế",
+    "gplx": "cấp đổi giấy phép lái xe",
+    "cccd": "thẻ căn cước",
+    "cmnd": "thẻ căn cước",
+    "visa": "thủ tục visa",
     # Hỗ trợ tiếng Việt không dấu (Accentless input)
-    "the can cuoc": "thẻ căn cước",
-    "can cuoc": "căn cước",
+    "giay xac nhan tinh trang hon nhan": "xác nhận tình trạng hôn nhân",
+    "xac nhan tinh trang hon nhan": "xác nhận tình trạng hôn nhân",
+    "tinh trang hon nhan": "xác nhận tình trạng hôn nhân",
+    "giay phep lai xe": "cấp đổi giấy phép lái xe",
+    "dang ky thuong tru": "đăng ký thường trú",
+    "dang ky tam tru": "đăng ký tạm trú",
     "dang ky ket hon": "đăng ký kết hôn",
+    "dang ky khai sinh": "đăng ký khai sinh",
+    "dang ky khai tu": "đăng ký khai tử",
+    "cap ho chieu": "cấp hộ chiếu",
+    "giay khai sinh": "đăng ký khai sinh",
+    "bao hiem y te": "cấp lại thẻ bảo hiểm y tế",
+    "ho kinh doanh": "đăng ký hộ kinh doanh",
+    "the can cuoc": "thẻ căn cước",
+    "dang ky xe": "đăng ký xe",
+    "bang lai xe": "cấp đổi giấy phép lái xe",
+    "the bhyt": "cấp lại thẻ bảo hiểm y tế",
+    "chung thuc": "chứng thực bản sao",
+    "cong chung": "chứng thực bản sao",
+    "thuong tru": "đăng ký thường trú",
+    "can cuoc": "căn cước",
     "ket hon": "đăng ký kết hôn",
     "khai tu": "đăng ký khai tử",
     "tam tru": "đăng ký tạm trú",
-    "thuong tru": "đăng ký thường trú",
     "ho chieu": "cấp hộ chiếu",
-    "so do": "sang tên sổ đỏ",
-    "dat dai": "thủ tục đất đai",
-    "chung thuc": "chứng thực bản sao",
-    "cong chung": "chứng thực bản sao",
-    "tinh trang hon nhan": "xác nhận tình trạng hôn nhân",
-    "doc than": "xác nhận tình trạng hôn nhân",
-    "giay phep lai xe": "cấp đổi giấy phép lái xe",
     "bang lai": "cấp đổi giấy phép lái xe",
-    "ho kinh doanh": "đăng ký hộ kinh doanh",
-    "bao hiem y te": "cấp lại thẻ bảo hiểm y tế",
-    "the bhyt": "cấp lại thẻ bảo hiểm y tế",
+    "doc than": "xác nhận tình trạng hôn nhân",
+    "dat dai": "thủ tục đất đai",
+    "so do": "sang tên sổ đỏ",
 }
+
+# Sắp xếp giảm dần theo độ dài và biên dịch regex biên từ tránh "so do" khớp nhầm "ho so do"
+_PROCEDURE_KEYWORD_PATTERNS = [
+    (
+        re.compile(r"(?<!\w)(?<!\bho\s)so do(?!\w)", re.IGNORECASE)
+        if kw == "so do"
+        else re.compile(rf"(?<!\w){re.escape(kw)}(?!\w)", re.IGNORECASE),
+        proc,
+    )
+    for kw, proc in sorted(_RAW_PROCEDURE_KEYWORDS.items(), key=lambda kv: len(kv[0]), reverse=True)
+]
 
 _TARGET_KEYWORDS: Dict[str, str] = {
     "dưới 14 tuổi": "trẻ em dưới 14 tuổi",
@@ -101,6 +139,22 @@ _FACET_KEYWORDS: Dict[str, tuple] = {
     "processing_time": ("bao lâu", "mấy ngày", "thời hạn", "thời gian trả", "khi nào nhận", "mất mấy"),
     "location": ("ở đâu", "chỗ nào", "nộp ở", "địa điểm", "cơ quan nào", "quầy nào", "bộ phận"),
     "navigation": ("dẫn tôi", "đưa tôi", "dẫn tới", "qua phòng", "tới bàn", "đến phòng"),
+}
+
+_FACET_ANSWER_CUES: Dict[str, tuple] = {
+    "documents": (
+        "tờ khai", "căn cước công dân", "cccd", "giấy xác nhận",
+        "giấy chứng nhận", "hồ sơ gồm", "thành phần hồ sơ",
+    ),
+    "fee": ("miễn lệ phí", "không thu lệ phí", "lệ phí là", "mức thu", "miễn phí"),
+    "processing_time": (
+        "ngày làm việc", "ngay trong ngày", "giải quyết ngay",
+        "thời hạn giải quyết", "kể từ ngày nhận",
+    ),
+    "location": (
+        "tại ubnd", "tại ủy ban", "tại công an", "bộ phận một cửa",
+        "cổng dịch vụ công", "nộp tại", "nộp hồ sơ tại",
+    ),
 }
 
 
@@ -181,25 +235,40 @@ class SessionSlots:
         if cleaned:
             self.procedure_name = cleaned.lower()
 
-    def update_from_query(self, query: str):
+    def _apply_procedure_transition(self, new_proc: Optional[str]) -> None:
+        if not new_proc:
+            return
+        new_proc_clean = new_proc.strip()
+        if not new_proc_clean:
+            return
+        if self.procedure_name:
+            if self._canonical_procedure_group(self.procedure_name) != self._canonical_procedure_group(new_proc_clean):
+                # Đổi sang thủ tục hoàn toàn mới -> reset các slot phụ thuộc của thủ tục cũ
+                self.target_citizen = None
+                self.action_type = None
+                self.custom_attributes.clear()
+                self.asked_facets.clear()
+                self.suggested_facets.clear()
+                self.procedure_name = new_proc_clean
+        else:
+            self.procedure_name = new_proc_clean
+
+    def update_from_query(self, query: str, detected_procedure: Optional[str] = None):
         """Tự động trích xuất thực thể thủ tục, đối tượng, hình thức từ câu hỏi."""
         if not query:
             return
         q = query.lower()
-        for kw, proc in _PROCEDURE_KEYWORDS.items():
-            if kw in q:
-                if self.procedure_name:
-                    if self._canonical_procedure_group(self.procedure_name) != self._canonical_procedure_group(proc):
-                        # Đổi sang thủ tục hoàn toàn mới -> reset các slot phụ thuộc của thủ tục cũ
-                        self.target_citizen = None
-                        self.action_type = None
-                        self.custom_attributes.clear()
-                        self.asked_facets.clear()
-                        self.suggested_facets.clear()
-                        self.procedure_name = proc
-                else:
-                    self.procedure_name = proc
+        matched_proc = None
+        for pat, proc in _PROCEDURE_KEYWORD_PATTERNS:
+            if pat.search(q):
+                matched_proc = proc
                 break
+
+        # Chuyển đổi thủ tục trước khi trích xuất đối tượng/hành động của chính câu hỏi này
+        if matched_proc:
+            self._apply_procedure_transition(matched_proc)
+        elif detected_procedure:
+            self._apply_procedure_transition(detected_procedure)
 
         for kw, tgt in _TARGET_KEYWORDS.items():
             if kw in q:
@@ -214,11 +283,17 @@ class SessionSlots:
     def record_facets(self, query: str, answer: str = "") -> List[str]:
         """Nhận diện các khía cạnh đã hỏi/đã trả lời trong lượt hội thoại (hỗ trợ gợi ý chủ động DST)."""
         q_low = (query or "").lower()
-        combined = f"{q_low} {(answer or '').lower()}"
+        a_low = (answer or "").lower()
+        combined = f"{q_low} {a_low}"
         newly_seen: List[str] = []
         for facet, kws in _FACET_KEYWORDS.items():
+            ans_cues = _FACET_ANSWER_CUES.get(facet, ())
             # Khía cạnh từ câu hỏi người dân luôn ghi nhận; câu trả lời chỉ ghi nhận nếu đủ rõ
-            if any(kw in q_low for kw in kws) or (facet != "navigation" and any(kw in combined for kw in kws[:3])):
+            if (
+                any(kw in q_low for kw in kws)
+                or (facet != "navigation" and any(kw in combined for kw in kws[:3]))
+                or (a_low and any(cue in a_low for cue in ans_cues))
+            ):
                 if facet not in self.asked_facets:
                     self.asked_facets.append(facet)
                     newly_seen.append(facet)
@@ -255,9 +330,10 @@ class DialogueSession:
 
     def __init__(self, track_id: Optional[int] = None, max_history_turns: int = 4):
         self.track_id = track_id
-        self.max_history_turns = max_history_turns
+        self.max_history_turns = max(0, int(max_history_turns))
         self.created_at = time.time()
         self.last_active_at = time.time()
+        self._lock = threading.RLock()
         
         # Tầng 1: Hồ sơ phiên cốt lõi (Ghim vĩnh viễn)
         self.slots = SessionSlots()
@@ -290,84 +366,84 @@ class DialogueSession:
         if answer is not None:
             assistant_response = answer
 
-        self.last_active_at = time.time()
-        max_existing = max((t.turn_id for t in self.turns), default=0)
-        self._turn_counter = max(self._turn_counter, max_existing) + 1
-        turn = DialogueTurn(
-            turn_id=self._turn_counter,
-            user_query=user_query.strip(),
-            assistant_response=assistant_response.strip(),
-            source_type=source_type
-        )
-        self.turns.append(turn)
-        
-        # Cắt tỉa theo cửa sổ trượt (Sliding Window), chỉ giữ max_history_turns lượt gần nhất
-        if len(self.turns) > self.max_history_turns:
-            self.turns = self.turns[-self.max_history_turns:]
+        with self._lock:
+            self.last_active_at = time.time()
+            max_existing = max((t.turn_id for t in self.turns), default=0)
+            self._turn_counter = max(self._turn_counter, max_existing) + 1
+            turn = DialogueTurn(
+                turn_id=self._turn_counter,
+                user_query=user_query.strip(),
+                assistant_response=assistant_response.strip(),
+                source_type=source_type
+            )
+            self.turns.append(turn)
+
+            # Cắt tỉa theo cửa sổ trượt (Sliding Window), xử lý đúng cả khi max_history_turns == 0
+            if self.max_history_turns <= 0:
+                self.turns.clear()
+            elif len(self.turns) > self.max_history_turns:
+                self.turns = self.turns[-self.max_history_turns:]
 
     def update_slots(self, procedure_name: Optional[str] = None, 
                      target_citizen: Optional[str] = None, 
                      action_type: Optional[str] = None, 
                      **kwargs):
         """Cập nhật các thực thể cốt lõi ở Tầng 1."""
-        self.last_active_at = time.time()
-        if procedure_name:
-            new_proc = procedure_name.strip()
-            if self.slots.procedure_name and (
-                SessionSlots._canonical_procedure_group(new_proc)
-                != SessionSlots._canonical_procedure_group(self.slots.procedure_name)
-            ):
-                self.slots.target_citizen = None
-                self.slots.action_type = None
-                self.slots.custom_attributes.clear()
-                self.slots.asked_facets.clear()
-                self.slots.suggested_facets.clear()
-            self.slots.procedure_name = new_proc
-        if target_citizen:
-            self.slots.target_citizen = target_citizen.strip()
-        if action_type:
-            self.slots.action_type = action_type.strip()
-        if kwargs:
-            self.slots.custom_attributes.update(kwargs)
+        with self._lock:
+            self.last_active_at = time.time()
+            if procedure_name:
+                self.slots._apply_procedure_transition(procedure_name)
+            if target_citizen:
+                self.slots.target_citizen = target_citizen.strip()
+            if action_type:
+                self.slots.action_type = action_type.strip()
+            if kwargs:
+                self.slots.custom_attributes.update(kwargs)
 
-    def set_awaiting_clarification(self, raw_query: str, missing_slot: str):
+    def set_awaiting_clarification(
+        self,
+        raw_query: str,
+        missing_slot: str,
+        candidates: Optional[List[str]] = None,
+    ):
         """Đặt trạng thái đang chờ người dân trả lời làm rõ câu hỏi."""
-        self.state = SessionState.AWAITING_CLARIFICATION
-        self.pending_raw_query = raw_query.strip()
-        self.pending_missing_slot = missing_slot.strip()
-        if self.pending_clarification is None:
+        with self._lock:
+            self.state = SessionState.AWAITING_CLARIFICATION
+            self.pending_raw_query = raw_query.strip()
+            self.pending_missing_slot = missing_slot.strip()
             self.pending_clarification = {
                 "original_query": self.pending_raw_query,
                 "missing_slots": [self.pending_missing_slot],
-                "candidates": [],
+                "candidates": list(candidates) if candidates is not None else [],
             }
-        self.last_active_at = time.time()
+            self.last_active_at = time.time()
 
     def resolve_clarification(self) -> Optional[str]:
         """Giải phóng trạng thái chờ làm rõ, trả về câu hỏi gốc đang chờ."""
-        raw_q = self.pending_raw_query or (
-            self.pending_clarification.get("original_query") if self.pending_clarification else None
-        )
-        self.state = SessionState.NORMAL
-        self.pending_raw_query = None
-        self.pending_missing_slot = None
-        self.pending_clarification = None
-        self.last_active_at = time.time()
-        return raw_q
+        with self._lock:
+            raw_q = self.pending_raw_query or (
+                self.pending_clarification.get("original_query") if self.pending_clarification else None
+            )
+            self.state = SessionState.NORMAL
+            self.pending_raw_query = None
+            self.pending_missing_slot = None
+            self.pending_clarification = None
+            self.last_active_at = time.time()
+            return raw_q
 
     def format_history_for_prompt(self) -> str:
         """Định dạng lịch sử hội thoại gần nhất thành văn bản sạch sẽ cho LLM."""
-        if not self.turns:
-            return ""
-        lines = []
-        for t in self.turns:
-            lines.append(f"Công dân: {t.user_query}")
-            # Rút gọn câu trả lời cũ nếu quá dài để tiết kiệm token
-            resp_summary = t.assistant_response
-            if len(resp_summary) > 220:
-                resp_summary = resp_summary[:217] + "..."
-            lines.append(f"Robot: {resp_summary}")
-        return "\n".join(lines)
+        with self._lock:
+            if not self.turns:
+                return ""
+            lines = []
+            for t in self.turns:
+                lines.append(f"Công dân: {t.user_query}")
+                resp_summary = t.assistant_response
+                if len(resp_summary) > 220:
+                    resp_summary = resp_summary[:217] + "..."
+                lines.append(f"Robot: {resp_summary}")
+            return "\n".join(lines)
 
     def build_llm_context(self) -> str:
         """
@@ -375,22 +451,23 @@ class DialogueSession:
         - Tầng 1: Pinned Slots
         - Tầng 2: Recent Dialogues
         """
-        sections = []
-        pinned = self.slots.format_pinned_context()
-        if pinned:
-            sections.append(pinned)
-            
-        history = self.format_history_for_prompt()
-        if history:
-            sections.append("LỊCH SỬ CÁC LƯỢT ĐỐI ĐÁP GẦN NHẤT TRONG PHIÊN NÀY:\n" + history)
-            
-        if not sections:
-            return ""
-            
-        return (
-            "NGỮ CẢNH HỘI THOẠI ĐA LƯỢT (dùng để giải nghĩa đại từ thay thế):\n"
-            + "\n".join(sections)
-        )
+        with self._lock:
+            sections = []
+            pinned = self.slots.format_pinned_context()
+            if pinned:
+                sections.append(pinned)
+
+            history = self.format_history_for_prompt()
+            if history:
+                sections.append("LỊCH SỬ CÁC LƯỢT ĐỐI ĐÁP GẦN NHẤT TRONG PHIÊN NÀY:\n" + history)
+
+            if not sections:
+                return ""
+
+            return (
+                "NGỮ CẢNH HỘI THOẠI ĐA LƯỢT (dùng để giải nghĩa đại từ thay thế):\n"
+                + "\n".join(sections)
+            )
 
 
 class DialogueSessionManager:
@@ -444,6 +521,13 @@ class DialogueSessionManager:
                     corrupt_backup = db_file.with_name(f"{db_file.name}.corrupt.{int(time.time())}")
                     try:
                         db_file.replace(corrupt_backup)
+                        for sidecar_ext in ("-wal", "-shm"):
+                            sidecar = db_file.with_name(f"{db_file.name}{sidecar_ext}")
+                            if sidecar.exists():
+                                try:
+                                    sidecar.unlink()
+                                except OSError:
+                                    pass
                         print(f"[*] Đã cách ly DB lỗi sang '{corrupt_backup.name}' và tạo lại DB mới.")
                         self._init_sqlite_store()
                         self._load_sessions_from_db()
@@ -518,6 +602,7 @@ class DialogueSessionManager:
                     asked_facets=list(slots_d.get("asked_facets") or []),
                     suggested_facets=list(slots_d.get("suggested_facets") or []),
                 )
+                recent_turns = turns_list[-self.max_history_turns:] if self.max_history_turns > 0 else []
                 sess.turns = [
                     DialogueTurn(
                         turn_id=int(t.get("turn_id", idx + 1)),
@@ -526,7 +611,7 @@ class DialogueSessionManager:
                         timestamp=float(t.get("timestamp", last_active_at)),
                         source_type=str(t.get("source_type", "rag")),
                     )
-                    for idx, t in enumerate(turns_list[-self.max_history_turns:])
+                    for idx, t in enumerate(recent_turns)
                 ]
                 sess._turn_counter = max((t.turn_id for t in sess.turns), default=0)
                 sess.state = str(state or SessionState.NORMAL)
@@ -546,48 +631,62 @@ class DialogueSessionManager:
             return
         with self._lock:
             tid = int(session.track_id or 0)
-            slots_json = json.dumps(asdict(session.slots), ensure_ascii=False)
-            turns_json = json.dumps([asdict(t) for t in session.turns], ensure_ascii=False)
-            clarif_json = (
-                json.dumps(session.pending_clarification, ensure_ascii=False)
-                if session.pending_clarification is not None
-                else None
-            )
-            self._conn.execute(
-                """
-                INSERT INTO dialogue_sessions (
-                    track_id, created_at, last_active_at, slots_json, turns_json,
-                    state, pending_raw_query, pending_missing_slot, pending_clarification_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(track_id) DO UPDATE SET
-                    created_at=excluded.created_at,
-                    last_active_at=excluded.last_active_at,
-                    slots_json=excluded.slots_json,
-                    turns_json=excluded.turns_json,
-                    state=excluded.state,
-                    pending_raw_query=excluded.pending_raw_query,
-                    pending_missing_slot=excluded.pending_missing_slot,
-                    pending_clarification_json=excluded.pending_clarification_json
-                """,
-                (
-                    tid,
-                    float(session.created_at),
-                    float(session.last_active_at),
-                    slots_json,
-                    turns_json,
-                    str(session.state),
-                    session.pending_raw_query,
-                    session.pending_missing_slot,
-                    clarif_json,
-                ),
-            )
-            self._conn.commit()
+            if tid not in self.sessions:
+                return
+            with session._lock:
+                created_at = float(session.created_at)
+                last_active_at = float(session.last_active_at)
+                slots_json = json.dumps(asdict(session.slots), ensure_ascii=False)
+                turns_json = json.dumps([asdict(t) for t in session.turns], ensure_ascii=False)
+                state_str = str(session.state)
+                pending_raw = session.pending_raw_query
+                pending_miss = session.pending_missing_slot
+                clarif_json = (
+                    json.dumps(session.pending_clarification, ensure_ascii=False)
+                    if session.pending_clarification is not None
+                    else None
+                )
+            try:
+                self._conn.execute(
+                    """
+                    INSERT INTO dialogue_sessions (
+                        track_id, created_at, last_active_at, slots_json, turns_json,
+                        state, pending_raw_query, pending_missing_slot, pending_clarification_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(track_id) DO UPDATE SET
+                        created_at=excluded.created_at,
+                        last_active_at=excluded.last_active_at,
+                        slots_json=excluded.slots_json,
+                        turns_json=excluded.turns_json,
+                        state=excluded.state,
+                        pending_raw_query=excluded.pending_raw_query,
+                        pending_missing_slot=excluded.pending_missing_slot,
+                        pending_clarification_json=excluded.pending_clarification_json
+                    """,
+                    (
+                        tid,
+                        created_at,
+                        last_active_at,
+                        slots_json,
+                        turns_json,
+                        state_str,
+                        pending_raw,
+                        pending_miss,
+                        clarif_json,
+                    ),
+                )
+                self._conn.commit()
+            except sqlite3.Error as exc:
+                print(f"[⚠️ SQLITE SESSION] Lỗi ghi phiên track_id={tid}: {exc}")
 
     def _delete_session_from_db(self, track_id: int) -> None:
         if self._conn is None:
             return
-        self._conn.execute("DELETE FROM dialogue_sessions WHERE track_id = ?", (int(track_id),))
-        self._conn.commit()
+        try:
+            self._conn.execute("DELETE FROM dialogue_sessions WHERE track_id = ?", (int(track_id),))
+            self._conn.commit()
+        except sqlite3.Error as exc:
+            print(f"[⚠️ SQLITE SESSION] Lỗi xóa phiên track_id={track_id}: {exc}")
 
     def close(self) -> None:
         """Đóng kết nối SQLite an toàn khi tắt hệ thống."""
@@ -673,10 +772,10 @@ class DialogueSessionManager:
             session.last_active_at = time.time()
             return session
 
-    def flush_inactive_sessions(self, active_track_ids: List[int]):
+    def flush_inactive_sessions(self, active_track_ids: List[int], grace_sec: float = 0.0):
         """
         Dọn dẹp các phiên không còn hoạt động:
-        - Xóa các phiên có Track ID không còn nằm trong active_track_ids từ camera.
+        - Xóa các phiên có Track ID không còn nằm trong active_track_ids từ camera (tôn trọng grace_sec nếu có).
         - Xóa các phiên bị bỏ rơi quá session_timeout_sec.
         """
         now = time.time()
@@ -686,27 +785,37 @@ class DialogueSessionManager:
         with self._lock:
             for tid, sess in list(self.sessions.items()):
                 if tid == 0:
-                    # Phiên mặc định chỉ reset nếu bị bỏ rơi quá timeout
+                    # Phiên mặc định chỉ reset nếu có dữ liệu tồn đọng và bị bỏ rơi quá timeout
                     if now - sess.last_active_at > self.session_timeout_sec:
-                        sess.turns.clear()
-                        sess.slots = SessionSlots()
-                        sess.state = SessionState.NORMAL
-                        sess.pending_raw_query = None
-                        sess.pending_missing_slot = None
-                        sess.pending_clarification = None
-                        self._delete_session_from_db(0)
+                        with sess._lock:
+                            had_data = (
+                                bool(sess.turns)
+                                or not sess.slots.is_empty()
+                                or sess.state != SessionState.NORMAL
+                                or sess.pending_clarification is not None
+                            )
+                            sess.turns.clear()
+                            sess._turn_counter = 0
+                            sess.slots = SessionSlots()
+                            sess.state = SessionState.NORMAL
+                            sess.pending_raw_query = None
+                            sess.pending_missing_slot = None
+                            sess.pending_clarification = None
+                            sess.last_active_at = now
+                        if had_data:
+                            self._delete_session_from_db(0)
                     continue
 
-                # Nếu Track ID này đã hoàn toàn biến mất khỏi danh sách camera
-                if tid not in active_set:
+                # Nếu Track ID này đã biến mất khỏi danh sách camera và vượt quá grace_sec
+                if tid not in active_set and (now - sess.last_active_at >= grace_sec):
                     tracks_to_delete.append(tid)
                 # Hoặc phiên bị treo quá lâu
                 elif now - sess.last_active_at > self.session_timeout_sec:
                     tracks_to_delete.append(tid)
 
             for tid in tracks_to_delete:
-                del self.sessions[tid]
                 self._delete_session_from_db(tid)
+                self.sessions.pop(tid, None)
         return tracks_to_delete
 
     def reset_all(self):
@@ -716,5 +825,8 @@ class DialogueSessionManager:
             self.default_session = DialogueSession(track_id=0, max_history_turns=self.max_history_turns)
             self.sessions[0] = self.default_session
             if self._conn is not None:
-                self._conn.execute("DELETE FROM dialogue_sessions")
-                self._conn.commit()
+                try:
+                    self._conn.execute("DELETE FROM dialogue_sessions")
+                    self._conn.commit()
+                except sqlite3.Error as exc:
+                    print(f"[⚠️ SQLITE SESSION] Lỗi reset_all SQLite: {exc}")

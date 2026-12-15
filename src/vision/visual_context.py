@@ -139,10 +139,10 @@ class VisionContextManager:
                     total_people = result.person_count
                     is_group = (total_people > 1)
                     
-                    # Đánh dấu TẤT CẢ các ID người đang có mặt là ĐÃ CHÀO (chống chào lại cùng người này)
-                    current_track_ids = [t.track_id for t in result.tracked_persons]
+                    # Đánh dấu CHỈ những người đứng đủ gần vừa kích hoạt lời chào (không khóa oan người đứng xa)
+                    current_track_ids = [t.track_id for t in ungreeted_close_persons]
                     self.detector.tracker.mark_as_greeted(current_track_ids)
-                    for t in result.tracked_persons:
+                    for t in ungreeted_close_persons:
                         t.is_greeted = True
 
                     ids_str = ", ".join([f"ID#{tid}" for tid in current_track_ids])
@@ -172,17 +172,29 @@ class VisionContextManager:
         if not query:
             return False
         clean_q = query.lower()
+        # 1. Tín hiệu thị giác tường minh (trỏ trực tiếp trước mặt / camera / tờ giấy trên tay)
         explicit_visual = (
             "trước mặt", "camera", "nhìn thấy", "nhìn rõ", "thấy tôi", "thấy rõ",
-            "thấy gì", "tờ này", "giấy này", "đây là gì", "mặc áo", "áo màu gì",
-            "bao nhiêu người", "mấy người", "ai đây", "vật gì", "đang làm gì",
+            "thấy gì", "tờ này", "giấy này", "thẻ này", "tờ giấy này", "đây là gì",
+            "trên tay", "đang cầm", "mặc áo", "áo màu gì", "bao nhiêu người",
+            "mấy người", "ai đây", "vật gì", "đang làm gì",
         )
         if any(tok in clean_q for tok in explicit_visual):
             return True
+        if re.search(
+            r"\b(?:đọc|xem|soi|kiểm\s+tra)\b(?:\s+(?:giúp|hộ|cho)(?:\s+(?:tôi|mình|em|với))?)?\b.*\b(?:tờ\s+giấy|giấy\s+tờ|giấy|tờ|căn\s+cước|cccd|thẻ|hộ\s+chiếu|bằng\s+lái|ảnh)\s+(?:này|đây)\b",
+            clean_q,
+        ):
+            return True
+
+        # 2. Loại trừ ngữ cảnh hỏi quy định hành chính ("đi công chứng cần cầm gì", "thẻ BHYT màu gì")
         admin_context = (
-            "thủ tục", "hồ sơ", "giấy tờ", "lệ phí", "căn cước", "cccd",
-            "tạm trú", "thường trú", "kết hôn", "khai sinh", "khai tử",
-            "hộ chiếu", "hộ khẩu", "nghị định", "thông tư", "mẫu ct", "ubnd",
+            "thủ tục", "hồ sơ", "giấy tờ", "lệ phí", "căn cước", "cccd", "cmnd",
+            "tạm trú", "thường trú", "kết hôn", "khai sinh", "khai tử", "hôn nhân",
+            "độc thân", "hộ chiếu", "passport", "hộ khẩu", "nghị định", "thông tư",
+            "mẫu ct", "ubnd", "công chứng", "chứng thực", "sao y", "bảo hiểm", "bhyt",
+            "bhxh", "bằng lái", "gplx", "giấy phép", "hộ kinh doanh", "đăng ký xe",
+            "đất đai", "sổ đỏ", "nộp ở đâu", "cần mang",
         )
         if any(tok in clean_q for tok in admin_context):
             return False
@@ -196,9 +208,12 @@ class VisionContextManager:
         frame = self.camera.get_frame()
         if frame is None or cv2 is None:
             return None
-        success, buffer = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
-        if success:
-            return buffer.tobytes()
+        try:
+            success, buffer = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
+            if success:
+                return buffer.tobytes()
+        except Exception as exc:
+            print(f"[⚠️ VISION] Lỗi mã hóa JPEG khung hình: {exc}")
         return None
 
     def ask_multimodal_vision(self, question: str, jpeg_bytes: Optional[bytes] = None) -> Dict[str, Any]:
@@ -229,10 +244,6 @@ class VisionContextManager:
             with self._client_lock:
                 client_override = self._genai_client
             adapter = get_llm_adapter()
-            if client_override is None:
-                client_override = adapter.get_vision_client()
-                with self._client_lock:
-                    self._genai_client = client_override
 
             answer_text = adapter.ask_multimodal_vision(
                 jpeg_bytes=jpeg_bytes,

@@ -72,7 +72,8 @@ class TestStartupResilience(unittest.TestCase):
             self.assertEqual(det.device, "cpu")
 
     def test_4_pipeline_disables_broken_vision_and_ros_gracefully(self):
-        with patch("src.pipeline.AudioRecorder"), \
+        with tempfile.TemporaryDirectory(prefix="test_start4_") as td, \
+             patch("src.pipeline.AudioRecorder"), \
              patch("src.pipeline.SpeechToText"), \
              patch("src.pipeline.VideoCaptureThread"), \
              patch("src.pipeline.ObjectDetector", side_effect=RuntimeError("YOLO crash")), \
@@ -89,6 +90,7 @@ class TestStartupResilience(unittest.TestCase):
                 vision_enabled=True,
                 ros_enabled=True,
                 auto_start_bridge=False,
+                session_db_path=Path(td) / "sessions.sqlite3",
             )
             try:
                 self.assertFalse(pipe.vision_enabled)

@@ -15,6 +15,7 @@ Cách chạy trong Ubuntu WSL 2 (khi Gazebo + robot_slam_mapping.launch.py đang
 import argparse
 import math
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -33,7 +34,7 @@ def _normalize_angle(rad: float) -> float:
     return math.atan2(math.sin(rad), math.cos(rad))
 
 
-def _save_occupancy_grid_fallback(msg: OccupancyGrid, prefix: str) -> None:
+def _save_occupancy_grid_fallback(msg: OccupancyGrid, prefix: str, free_thresh: float = 0.25) -> None:
     """Dự phòng ghi trực tiếp /map ra .pgm và .yaml nếu map_saver_cli gặp timeout."""
     w = msg.info.width
     h = msg.info.height
@@ -70,7 +71,7 @@ def _save_occupancy_grid_fallback(msg: OccupancyGrid, prefix: str) -> None:
         f"origin: [{ox:.6f}, {oy:.6f}, 0.0]\n"
         f"negate: 0\n"
         f"occupied_thresh: 0.65\n"
-        f"free_thresh: 0.19\n"
+        f"free_thresh: {float(free_thresh):.3f}\n"
     )
     yaml_path.write_text(yaml_content, encoding="utf-8")
 
@@ -78,11 +79,19 @@ def _save_occupancy_grid_fallback(msg: OccupancyGrid, prefix: str) -> None:
 class AutonomousSLAMExplorer(Node):
     """Node tự hành khám phá môi trường Gazebo & lưu bản đồ SLAM."""
 
-    def __init__(self, sim_duration: float, output_prefix: str):
+    def __init__(
+        self,
+        sim_duration: float,
+        output_prefix: str,
+        use_sim_time: bool = True,
+        free_thresh: float = 0.25,
+    ):
         super().__init__("auto_slam_explorer")
+        self.use_sim_time = bool(use_sim_time)
+        self.free_thresh = float(free_thresh)
         try:
             from rclpy.parameter import Parameter
-            self.set_parameters([Parameter("use_sim_time", Parameter.Type.BOOL, True)])
+            self.set_parameters([Parameter("use_sim_time", Parameter.Type.BOOL, self.use_sim_time)])
         except Exception:
             pass
         self.sim_duration = max(15.0, sim_duration)
@@ -110,6 +119,8 @@ class AutonomousSLAMExplorer(Node):
         self.finished = False
         self._start_sim_time: Optional[float] = None
         self._latest_sim_time: Optional[float] = None
+        self._start_wall_time: Optional[float] = None
+        self._last_scan_wall: Optional[float] = None
         self._latest_pose: Tuple[float, float] = (0.0, 0.0)
         self._latest_scan: Optional[LaserScan] = None
         self._latest_map: Optional[OccupancyGrid] = None
@@ -175,19 +186,34 @@ class AutonomousSLAMExplorer(Node):
 
     def stop_robot(self) -> None:
         for _ in range(4):
-            self._publish_vel(0.0, 0.0)
+            try:
+                self._publish_vel(0.0, 0.0)
+            except Exception:
+                break
 
     def _on_scan(self, msg: LaserScan) -> None:
         self._latest_scan = msg
+        self._last_scan_wall = time.monotonic()
 
     def _on_odom(self, msg: Odometry) -> None:
-        sim_t = float(msg.header.stamp.sec) + float(msg.header.stamp.nanosec) * 1e-9
+        if self.use_sim_time:
+            sim_t = float(msg.header.stamp.sec) + float(msg.header.stamp.nanosec) * 1e-9
+        else:
+            sim_t = time.monotonic()
+        if not math.isfinite(sim_t):
+            return
+        px = float(msg.pose.pose.position.x)
+        py = float(msg.pose.pose.position.y)
+        if not (math.isfinite(px) and math.isfinite(py)):
+            return
         if self._start_sim_time is None:
             self._start_sim_time = sim_t
             self._anchor_sim_time = sim_t
-            self._anchor_pose = (float(msg.pose.pose.position.x), float(msg.pose.pose.position.y))
+            self._anchor_pose = (px, py)
+        if self._start_wall_time is None:
+            self._start_wall_time = time.monotonic()
         self._latest_sim_time = sim_t
-        self._latest_pose = (float(msg.pose.pose.position.x), float(msg.pose.pose.position.y))
+        self._latest_pose = (px, py)
 
     def _on_map(self, msg: OccupancyGrid) -> None:
         self._latest_map = msg
@@ -210,13 +236,19 @@ class AutonomousSLAMExplorer(Node):
         rmax = scan.range_max if scan.range_max > 0 else 12.0
 
         for raw_r in scan.ranges:
-            if math.isnan(raw_r):
+            if not math.isfinite(raw_r):
+                if math.isinf(raw_r) and raw_r > 0:
+                    r = rmax
+                elif math.isinf(raw_r) and raw_r < 0:
+                    r = rmin
+                else:
+                    ang += inc
+                    continue
+            elif raw_r <= 0.0:
+                # Nhiều cảm biến LiDAR thực trả 0.0 khi tia vượt tầm/không phản xạ -> bỏ qua thay vì coi là kề 5cm
                 ang += inc
                 continue
-            elif math.isinf(raw_r):
-                # +inf nghĩa là không chạm vật cản trong tầm xa; -inf nghĩa là quá gần cảm biến
-                r = rmax if raw_r > 0 else rmin
-            elif raw_r <= 0.0 or raw_r < rmin:
+            elif raw_r < rmin:
                 r = rmin
             else:
                 r = min(rmax, raw_r)
@@ -250,6 +282,9 @@ class AutonomousSLAMExplorer(Node):
         if self.finished:
             return
         if self._latest_scan is None or self._latest_sim_time is None or self._start_sim_time is None:
+            return
+        if self._last_scan_wall is not None and (time.monotonic() - self._last_scan_wall) > 1.5:
+            self.stop_robot()
             return
 
         sim_elapsed = self._latest_sim_time - self._start_sim_time
@@ -340,7 +375,7 @@ def save_map_files(node: AutonomousSLAMExplorer, prefix: str) -> bool:
 
     if node._latest_map is not None:
         print("[🔄 FALLBACK] Đang xuất trực tiếp bản đồ từ OccupancyGrid cuối cùng trên /map...")
-        _save_occupancy_grid_fallback(node._latest_map, prefix)
+        _save_occupancy_grid_fallback(node._latest_map, prefix, free_thresh=getattr(node, "free_thresh", 0.25))
         print(f"[✅ SAVED via OccupancyGrid Fallback]\n  • {yaml_file}\n  • {pgm_file}")
         return True
 
@@ -349,6 +384,7 @@ def save_map_files(node: AutonomousSLAMExplorer, prefix: str) -> bool:
 
 
 def main() -> None:
+    default_output = str(Path(__file__).resolve().parent.parent / "maps" / "office_slam_map")
     parser = argparse.ArgumentParser(description="Robot tự hành quét & sinh bản đồ SLAM")
     parser.add_argument(
         "--sim-duration",
@@ -358,19 +394,46 @@ def main() -> None:
     )
     parser.add_argument(
         "--output",
-        default="/mnt/d/Thesis/prototype/ros2_config/maps/office_slam_map",
+        default=default_output,
         help="Tiền tố đường dẫn file bản đồ đầu ra (.yaml / .pgm)",
+    )
+    parser.add_argument(
+        "--no-sim-time",
+        action="store_true",
+        help="Chạy trên robot thật (dùng wall clock thay cho /clock mô phỏng Gazebo)",
+    )
+    parser.add_argument(
+        "--free-thresh",
+        type=float,
+        default=0.25,
+        help="Ngưỡng free_thresh ghi trong file .yaml (mặc định 0.25 khớp Nav2 map_saver)",
     )
     args = parser.parse_args()
 
     rclpy.init()
-    node = AutonomousSLAMExplorer(sim_duration=args.sim_duration, output_prefix=args.output)
+    stop_requested = {"flag": False}
+
+    def _on_signal(_signum, _frame):
+        stop_requested["flag"] = True
+
+    signal.signal(signal.SIGINT, _on_signal)
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, _on_signal)
+    node = AutonomousSLAMExplorer(
+        sim_duration=args.sim_duration,
+        output_prefix=args.output,
+        use_sim_time=not args.no_sim_time,
+        free_thresh=args.free_thresh,
+    )
     try:
-        while rclpy.ok() and not node.finished:
+        while rclpy.ok() and not node.finished and not stop_requested["flag"]:
             rclpy.spin_once(node, timeout_sec=0.1)
+        if stop_requested["flag"]:
+            print("\n[!] Người dùng dừng sớm -> Đang dừng xe và lưu phần bản đồ đã quét...")
     except KeyboardInterrupt:
         print("\n[!] Người dùng dừng sớm -> Đang dừng xe và lưu phần bản đồ đã quét...")
     finally:
+        node.finished = True
         if rclpy.ok():
             try:
                 node.stop_robot()

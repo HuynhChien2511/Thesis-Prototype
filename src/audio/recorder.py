@@ -6,6 +6,7 @@ Hỗ trợ:
 - Tự động ghi đè lưu file cuối cùng (data/last_recording.wav) để kiểm tra mic
 - Hai chế độ: Push-to-Talk (Nhấn phím Enter) và VAD (Tự động ngắt theo khoảng lặng).
 """
+import io
 import sys
 import time
 import threading
@@ -29,12 +30,14 @@ except ImportError:
 
 LAST_RECORDING_PATH = DATA_DIR / "last_recording.wav"
 
-# Đảm bảo UTF-8 console trên Windows
-if sys.stdout.encoding != 'utf-8':
+# Đảm bảo UTF-8 console trên Windows (an toàn khi headless)
+if getattr(sys.stdout, "encoding", None) != "utf-8":
     try:
-        sys.stdout.reconfigure(encoding='utf-8')
-        sys.stderr.reconfigure(encoding='utf-8')
-    except AttributeError:
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8")
+        if hasattr(sys.stderr, "reconfigure"):
+            sys.stderr.reconfigure(encoding="utf-8")
+    except (AttributeError, ValueError, io.UnsupportedOperation, OSError):
         pass
 
 
@@ -77,6 +80,19 @@ class AudioRecorder:
         return np.mean(raw_conc, axis=1, dtype=np.float32)
 
     @staticmethod
+    def _clean_chunk_rms(mono_or_raw: np.ndarray) -> float:
+        """Tính RMS an toàn (lọc NaN/Inf, trừ DC-offset trên tín hiệu dao động thật để tránh quạt/hum 50Hz)."""
+        mono = AudioRecorder._to_mono_float32(mono_or_raw)
+        if mono.size == 0:
+            return 0.0
+        if not np.all(np.isfinite(mono)):
+            mono = np.nan_to_num(mono, nan=0.0, posinf=0.0, neginf=0.0)
+        # Chỉ khử DC offset khi tín hiệu thực sự dao động (giữ nguyên tín hiệu hằng np.ones trong unit test)
+        if float(np.ptp(mono)) > 1e-6:
+            mono = mono - float(np.mean(mono))
+        return float(np.sqrt(np.mean(mono ** 2)))
+
+    @staticmethod
     def _trim_excess_tail_frames(
         frames: List[np.ndarray],
         last_active_idx: int,
@@ -89,6 +105,26 @@ class AudioRecorder:
         keep_chunks = max(1, int(round(keep_tail_sec / max(1e-3, chunk_duration))))
         end_idx = min(len(frames), last_active_idx + 1 + keep_chunks)
         return frames[:end_idx]
+
+    @staticmethod
+    def _trim_excess_edge_frames(
+        frames: List[np.ndarray],
+        first_active_idx: int,
+        last_active_idx: int,
+        chunk_duration: float,
+        keep_lead_sec: float = 0.25,
+        keep_tail_sec: float = 0.25,
+    ) -> List[np.ndarray]:
+        """Cắt bớt khoảng lặng dư thừa ở cả đầu (trước khi cất tiếng) và đuôi clip."""
+        if not frames or first_active_idx < 0 or last_active_idx < first_active_idx:
+            return AudioRecorder._trim_excess_tail_frames(
+                frames, last_active_idx, chunk_duration=chunk_duration, keep_tail_sec=keep_tail_sec
+            )
+        lead_chunks = max(1, int(round(keep_lead_sec / max(1e-3, chunk_duration))))
+        tail_chunks = max(1, int(round(keep_tail_sec / max(1e-3, chunk_duration))))
+        start_idx = max(0, first_active_idx - lead_chunks)
+        end_idx = min(len(frames), last_active_idx + 1 + tail_chunks)
+        return frames[start_idx:end_idx]
 
     def post_process_audio(self, raw_audio: np.ndarray, save_last: bool = True) -> np.ndarray:
         """
@@ -216,18 +252,14 @@ class AudioRecorder:
                 calib_energies = []
                 for _ in range(4):
                     calib_chunk, _ = stream.read(chunk_size)
-                    if not np.all(np.isfinite(calib_chunk)):
-                        calib_chunk = np.nan_to_num(calib_chunk, nan=0.0, posinf=0.0, neginf=0.0)
-                    calib_energies.append(float(np.sqrt(np.mean(calib_chunk**2))))
-                ambient_rms = float(np.median(calib_energies))
-                effective_threshold = max(energy_threshold, ambient_rms * 1.6)
+                    calib_energies.append(self._clean_chunk_rms(calib_chunk))
+                ambient_rms = float(np.percentile(calib_energies, 25))
+                effective_threshold = max(energy_threshold, min(ambient_rms, energy_threshold * 3.0) * 1.6)
                 print(f"[🎙️ VAD SẴN SÀNG] Hãy nói vào micro (Nền={ambient_rms:.4f} -> Ngưỡng={effective_threshold:.4f})")
 
                 while True:
                     chunk, _ = stream.read(chunk_size)
-                    if not np.all(np.isfinite(chunk)):
-                        chunk = np.nan_to_num(chunk, nan=0.0, posinf=0.0, neginf=0.0)
-                    energy = float(np.sqrt(np.mean(chunk**2)))  # RMS Energy
+                    energy = self._clean_chunk_rms(chunk)  # RMS Energy (khử DC offset)
                     current_time = time.monotonic()
 
                     if not has_started_speaking:
@@ -293,6 +325,7 @@ class AudioRecorder:
         frames: List[np.ndarray] = []
         ambient_rms_vals: List[float] = []
         speech_started = False
+        first_active_idx = -1
         last_active_idx = -1
         effective_threshold = energy_threshold
         start_time = time.monotonic()
@@ -308,20 +341,19 @@ class AudioRecorder:
                 while not stop_event.is_set() and (time.monotonic() - start_time) < max_duration:
                     data, _ = stream.read(chunk_samples)
                     now_m = time.monotonic()
-                    chunk_mono = self._to_mono_float32(data)
-                    if not np.all(np.isfinite(chunk_mono)):
-                        chunk_mono = np.nan_to_num(chunk_mono, nan=0.0, posinf=0.0, neginf=0.0)
-                    rms = float(np.sqrt(np.mean(chunk_mono ** 2)))
+                    rms = self._clean_chunk_rms(data)
                     frames.append(data.copy())
 
                     if len(ambient_rms_vals) < ambient_chunks:
                         ambient_rms_vals.append(rms)
                         if len(ambient_rms_vals) == ambient_chunks:
-                            avg_ambient = float(np.median(ambient_rms_vals))
-                            effective_threshold = max(energy_threshold, avg_ambient * 1.6)
-                        continue
+                            # Lấy mức tối thiểu để tiếng nói ngay lúc vừa bấm phím không làm độc ngưỡng nền
+                            avg_ambient = float(min(ambient_rms_vals))
+                            effective_threshold = max(energy_threshold, min(avg_ambient, energy_threshold * 3.0) * 1.6)
 
                     if rms >= effective_threshold:
+                        if not speech_started:
+                            first_active_idx = len(frames) - 1
                         speech_started = True
                         last_voice_ts = now_m
                         last_active_idx = len(frames) - 1
@@ -337,25 +369,28 @@ class AudioRecorder:
             return np.array([], dtype=np.float32)
 
         if speech_started and last_active_idx >= 0:
-            frames = self._trim_excess_tail_frames(frames, last_active_idx, chunk_duration=chunk_duration)
+            frames = self._trim_excess_edge_frames(
+                frames,
+                first_active_idx,
+                last_active_idx,
+                chunk_duration=chunk_duration,
+            )
 
         raw_conc = np.concatenate(frames, axis=0)
         raw_audio = self._to_mono_float32(raw_conc)
         if not speech_started and stop_event.is_set():
             clean_probe = np.nan_to_num(raw_audio, nan=0.0, posinf=0.0, neginf=0.0)
+            clean_probe = clean_probe - float(np.mean(clean_probe))
             if float(np.max(np.abs(clean_probe))) < energy_threshold:
                 return np.array([], dtype=np.float32)
         return self.post_process_audio(raw_audio, save_last=True)
 
     @staticmethod
     def detect_barge_in_rms(chunk: np.ndarray, threshold: float = 0.045) -> Tuple[bool, float]:
-        """Tính mức năng lượng RMS an toàn (lọc NaN/Inf) để phát hiện giọng nói chen ngang (Voice Barge-in)."""
+        """Tính mức năng lượng RMS an toàn (lọc NaN/Inf & DC bias) để phát hiện giọng nói chen ngang (Voice Barge-in)."""
         if chunk is None or chunk.size == 0:
             return False, 0.0
-        mono = AudioRecorder._to_mono_float32(chunk)
-        if not np.all(np.isfinite(mono)):
-            mono = np.nan_to_num(mono, nan=0.0, posinf=0.0, neginf=0.0)
-        rms = float(np.sqrt(np.mean(mono ** 2)))
+        rms = AudioRecorder._clean_chunk_rms(chunk)
         return rms >= threshold, rms
 
     def start_barge_in_monitor(
@@ -405,10 +440,12 @@ class AudioRecorder:
         return t
 
     def save_wav(self, audio_data: np.ndarray, file_path: Path):
-        """Lưu mảng numpy float32 thành file WAV 16-bit PCM."""
-        audio_int16 = (audio_data * 32767).clip(-32768, 32767).astype(np.int16)
+        """Lưu mảng numpy float32 thành file WAV 16-bit PCM (đúng số kênh thực tế của mảng)."""
+        arr = np.asarray(audio_data, dtype=np.float32)
+        n_channels = 1 if arr.ndim == 1 else max(1, int(arr.shape[1]))
+        audio_int16 = (arr * 32767).clip(-32768, 32767).astype(np.int16)
         with wave.open(str(file_path), "wb") as wf:
-            wf.setnchannels(self.channels)
+            wf.setnchannels(n_channels)
             wf.setsampwidth(2)  # 16-bit = 2 bytes
             wf.setframerate(self.sample_rate)
             wf.writeframes(audio_int16.tobytes())

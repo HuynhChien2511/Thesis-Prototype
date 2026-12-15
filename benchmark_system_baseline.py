@@ -16,6 +16,7 @@ Xuất:
 import argparse
 import asyncio
 import csv
+import io
 import json
 import math
 import os
@@ -33,9 +34,11 @@ import psutil
 
 if sys.stdout.encoding != "utf-8":
     try:
-        sys.stdout.reconfigure(encoding="utf-8")
-        sys.stderr.reconfigure(encoding="utf-8")
-    except AttributeError:
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8")
+        if hasattr(sys.stderr, "reconfigure"):
+            sys.stderr.reconfigure(encoding="utf-8")
+    except (AttributeError, ValueError, io.UnsupportedOperation, OSError):
         pass
 
 PROTOTYPE_DIR = Path(__file__).resolve().parent
@@ -159,8 +162,12 @@ def record_metric(
 
 
 def main() -> None:
+    if "--real-audio" not in sys.argv:
+        os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
+    os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
     parser = argparse.ArgumentParser(description="Full-System Latency Benchmark")
     parser.add_argument("--prefix", default="benchmark_system_baseline", help="Output filename prefix in docs/")
+    parser.add_argument("--real-audio", action="store_true", help="Sử dụng driver âm thanh thật thay vì SDL dummy")
     args = parser.parse_args()
 
     raw_rows: List[Dict[str, Any]] = []
@@ -290,6 +297,8 @@ def main() -> None:
             bm25_idx.search(rq, top_k=5)
             record_metric(raw_rows, grouped, "Local_NLU", "BM25Lite Search (CPU)", "ms", (time.perf_counter() - t0) * 1000.0, i + 1)
 
+    dialogue_mgr.close()
+
     # ------------------------------------------------------------------
     # 3. VISION & ROS 2 IPC (30 runs)
     # ------------------------------------------------------------------
@@ -361,23 +370,26 @@ def main() -> None:
 
         # Edge-TTS (5 samples)
         edge_tts = TextToSpeech(engine_mode="edge")
-        for idx, text in enumerate(ADMIN_SAMPLE_ANSWERS):
-            norm_text = normalize_for_tts(text)
-            sents = split_sentences(norm_text)
-            first_sent = sents[0] if sents else norm_text
-            edge_s1 = tmp_path / f"edge_s1_{idx}.mp3"
-            t0 = time.perf_counter()
-            res_s1 = edge_tts.synthesize(first_sent, output_path=edge_s1, fallback_on_error=False)
-            edge_s1_ms = (time.perf_counter() - t0) * 1000.0
-            if res_s1.get("success") and res_s1.get("engine") == "edge":
-                record_metric(raw_rows, grouped, "TTS", "Edge-TTS Online (Sentence 1 TTFA)", "ms", edge_s1_ms, idx + 1)
+        try:
+            for idx, text in enumerate(ADMIN_SAMPLE_ANSWERS):
+                norm_text = normalize_for_tts(text)
+                sents = split_sentences(norm_text)
+                first_sent = sents[0] if sents else norm_text
+                edge_s1 = tmp_path / f"edge_s1_{idx}.mp3"
+                t0 = time.perf_counter()
+                res_s1 = edge_tts.synthesize(first_sent, output_path=edge_s1, fallback_on_error=False)
+                edge_s1_ms = (time.perf_counter() - t0) * 1000.0
+                if res_s1.get("audio_path") and not res_s1.get("is_fallback"):
+                    record_metric(raw_rows, grouped, "TTS", "Edge-TTS Online (Sentence 1 TTFA)", "ms", edge_s1_ms, idx + 1)
 
-            edge_full = tmp_path / f"edge_full_{idx}.mp3"
-            t0 = time.perf_counter()
-            res_full = edge_tts.synthesize(norm_text, output_path=edge_full, fallback_on_error=False)
-            edge_full_ms = (time.perf_counter() - t0) * 1000.0
-            if res_full.get("success") and res_full.get("engine") == "edge":
-                record_metric(raw_rows, grouped, "TTS", "Edge-TTS Online (Full Answer)", "ms", edge_full_ms, idx + 1)
+                edge_full = tmp_path / f"edge_full_{idx}.mp3"
+                t0 = time.perf_counter()
+                res_full = edge_tts.synthesize(norm_text, output_path=edge_full, fallback_on_error=False)
+                edge_full_ms = (time.perf_counter() - t0) * 1000.0
+                if res_full.get("audio_path") and not res_full.get("is_fallback"):
+                    record_metric(raw_rows, grouped, "TTS", "Edge-TTS Online (Full Answer)", "ms", edge_full_ms, idx + 1)
+        finally:
+            edge_tts.stop()
 
         # STT (faster-whisper) on synthesized Vietnamese speech WAVs
         if whisper_model is not None and stt_wav_samples:

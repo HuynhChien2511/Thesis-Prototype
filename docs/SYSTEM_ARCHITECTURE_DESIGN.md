@@ -4,7 +4,7 @@
 > **Tên đề tài tiếng Anh:** *Design and Implementation of an Autonomous Mobile AI Assistant Robot Using ROS 2, SLAM, and Large Language Models*  
 > **Sinh viên thực hiện:** Huỳnh Văn Quang Chiến  
 > **Giảng viên hướng dẫn:** TS. Lê Thanh Lành  
-> **Cập nhật lần cuối:** 05/12/2026 (Đã hợp nhất nhánh `main` — Sprint 6 + Phase B + **Tối ưu E2E Swarm & Auto-Discovery N thủ tục**: `gemini-3.1-flash-lite` (`Cold Turn-1 1.69s`), Faster-Whisper `small`/`medium`, `_LocalFastIndex` Auto-Discovery + `active_ood_guard_re`, Piper WAV in-RAM, **12 thủ tục / 55 chunks**, **`226/226` Unit Tests [24 suites]** & ghi nhận rõ giới hạn Cloud TTFT/tải CPU/ROS 2 Đợt 2)  
+> **Cập nhật lần cuối:** 13/12/2026 (Hoàn tất Kiểm toán Wave 1–5, Tối ưu Hội thoại RAG Đa lượt & Dẫn đường Ngữ cảnh Động ROS 2: `SIMILARITY_THRESHOLD=0.72` trên `12` thủ tục / `55` chunks, an toàn `twist_mux` `/estop_lock` `TRANSIENT_LOCAL` `p=150`, `RobotBackend`/`AlphaMiniAdapter`, cô lập 100% test; **`234/234` Unit Tests [24 suites]**)  
 
 ---
 
@@ -32,7 +32,7 @@ flowchart TB
         subgraph CoreAI["Não bộ Tri thức RAG & LLM"]
             RAG["Administrative RAG (ChromaDB)"]
             WebFall["Adaptive Web Fallback (Tavily)"]
-            LLM["Google Gemini Flash-Lite\n(gemini-flash-lite-latest)"]
+            LLM["Google Gemini Flash-Lite\n(gemini-3.1-flash-lite)"]
             VQA["Multimodal VQA Snapshot"]
         end
 
@@ -114,14 +114,14 @@ flowchart TB
 ### 2.3. Não bộ Tri thức & Hàng rào An toàn (RAG & Multi-tier Guardrail)
 - **Hàng rào An toàn & Lọc Ý định (`src/rag/guardrail.py`):**
   Chạy nội bộ bằng biểu thức chính quy (Regex) với độ trễ siêu tốc **$< 0.1\text{ ms}$**:
-  1. *Tier 1 (Lọc rác & Ngôn từ xấu):* Lọc rác âm thanh (*"alo"*, *"ừm"*, *"ờ"*, *"test mic"*, tiếng cười lặp lại) và cảnh báo ngôn từ thô tục, xúc phạm.
+  1. *Tier 1 (Lọc rác & Ngôn từ xấu):* Lọc rác âm thanh & biến thể test mic (*"alo alo 123456"*, *"alo một hai ba..."*, *"test mic kiểm tra âm thanh"*, *"ừm"*, tiếng cười lặp lại) qua `_mic_test_noise_regex` và cảnh báo ngôn từ thô tục, xúc phạm.
   2. *Tier 2 (Persona Chit-chat):* Đối đáp hóm hỉnh với các câu hỏi trêu đùa, đời tư (*"bạn là ai"*, *"có người yêu chưa"*, *"hát một bài đi"*) và khéo léo định hướng quay về thủ tục hành chính.
   3. *Tier 3 (Chặn Lạc đề Out-of-Scope):* Từ chối khéo léo các yêu cầu nấu ăn, chơi game, giải toán phổ thông ngay tại chỗ mà không tiêu tốn 1 xu API nào.
   4. *Tier 4 (Hợp lệ):* Cho phép câu hỏi đi tiếp vào RAG.
 - **Cơ sở Dữ liệu Vector Cục bộ (`src/rag/ingest.py` & `src/rag/retriever.py`):**
   - Chia nhỏ văn bản đệ quy ưu tiên theo Điều/Khoản luật Việt Nam (`chunk_size = 800`, `chunk_overlap = 150`).
   - Đồng bộ kích thước vector embedding 3072 chiều (`gemini-embedding-001`), sao lưu dự phòng `.bak` trước khi làm sạch `VECTOR_DB_DIR`/collection và tự khôi phục nếu Embedding API lỗi, kèm fallback đọc `.docx` qua `python-docx`.
-  - Cổng chặn tương đồng `SIMILARITY_THRESHOLD = 0.70` (`hnsw:space: cosine`) kèm **Hybrid `BM25Lite` + Cosine RRF** (chặn nâng điểm nhầm truy vấn OOD dài khi điểm dense dưới `dense_context_floor`); thống nhất cấu hình LLM/VQA qua `UnifiedLLMAdapter` (`src/llm_adapter.py`).
+  - Cổng chặn tương đồng `SIMILARITY_THRESHOLD = 0.72` (`hnsw:space: cosine` — hiệu chuẩn trên 12 thủ tục: OOD/bẫy `<= 0.7085` vs In-Domain ngắn nhất `0.7358`) kèm **Hybrid `BM25Lite` + Cosine RRF** (khóa nâng điểm khi khớp từ khóa OOD như `visa`, `đăng ký xe`, `thời tiết`); thống nhất cấu hình LLM/VQA qua `UnifiedLLMAdapter` (`src/llm_adapter.py`).
   - **RAG 3-tier Cache & TTS Prompt Conciseness:** Tích hợp `_TTLLRUCache` cho Query Embedding, Retrieval `docs_with_scores`, và Local RAG Response (`query()` / `query_stream()` đạt `0.24 ms` P50 với FAQ lặp), kèm `warm_up()` TLS pool và siết `ADMIN_RAG_SYSTEM_PROMPT` về **2–4 câu ngắn** (`~221` ký tự / `2.25` câu trung bình).
   - Tích hợp **Anaphora Resolution** cho cả Local RAG lẫn Tavily Web Fallback (có lọc `unrelated_topic_markers` chống gắn nhầm thủ tục cũ khi người dân đổi chủ đề sang thời tiết/visa).
 - **Tìm kiếm Internet Thích ứng (Adaptive Web Search Fallback - `src/rag/web_search.py`):**
@@ -130,7 +130,7 @@ flowchart TB
 ### 2.4. Quản lý Hội thoại Đa lượt & Kiến trúc Bộ nhớ 2 Tầng (`src/rag/dialogue_manager.py`)
 - **Kiến trúc Bộ nhớ 2 Tầng (2-Tier Memory Architecture):**
   - **Tầng 1 (Pinned Session Slots - Bền vững):** Lưu trữ các thực thể cốt lõi (`procedure_name`, `target_citizen`, `action_type`, `custom_attributes`). Thông tin này được ghim cố định suốt phiên, không bị trôi mất dù người dân hỏi tiếp 10–15 câu. Tự động reset slot phụ thuộc khi người dùng chuyển sang thủ tục mới.
-  - **Tầng 2 (Sliding Dialogue Window - Cửa sổ trượt):** Lưu 3–5 lượt đối đáp gần nhất (`user_query`, `assistant_response`, `source_type`). Phục vụ giải quyết đại từ thay thế (*"cái đó"*, *"thế thì"*) và duy trì ngữ cảnh thoại mượt mà cho LLM.
+  - **Tầng 2 (Sliding Dialogue Window - Cửa sổ trượt):** Lưu 3–5 lượt đối đáp có giá trị hội thoại gần nhất (`user_query`, `assistant_response`, `source_type`). Các lượt bị từ chối (`refusal`, `clarification` không hiểu câu, `error`, hoặc `local` từ chối `found_in_docs=False`) bị chặn khỏi `add_turn()` và không được phép ghi đè/reset **Pinned Slots** đang giữ.
 - **Định danh theo `Person Track ID` & Dọn dẹp Tự động (Session Auto-Flush):**
   - Mỗi phiên hội thoại gắn chặt với `Track ID` của camera. Người đứng trước mặt có không gian bộ nhớ riêng biệt, tránh lẫn lộn giữa hai người đứng cạnh nhau.
   - Khi camera phát hiện công dân rời khỏi khung hình, hàm `flush_inactive_sessions(active_track_ids)` tự động thu hồi và giải phóng bộ nhớ RAM.
@@ -138,7 +138,7 @@ flowchart TB
 ### 2.5. Bộ lọc Mơ hồ 2 Lớp & Hỏi làm rõ có Định hướng (`src/rag/ambiguity_detector.py`)
 - **Kiến trúc Lọc 2 Lớp (2-Layer Ambiguity Filter):**
   - **Lớp 1 (Fast Rule Gate < 0.1ms):** Kiểm tra sự hiện diện của thực thể thủ tục hoặc đối tượng áp dụng. Nếu phát hiện câu hỏi mơ hồ (*"Làm cái này bao nhiêu tiền?"*, *"Thủ tục cấp đổi cần gì?"*), hệ thống kích hoạt trạng thái `AWAITING_CLARIFICATION` ngay lập tức. Miễn trừ tự động nếu phiên đã có Pinned Slot.
-  - **Lớp 2 (Vector Entropy Divergence):** Phân tích độ phân tán điểm số giữa các file quy định khác nhau trong ChromaDB (khi điểm số top 2–3 tài liệu thuộc nhiều file khác nhau, chênh lệch $< 0.08$ và nằm trong dải $[0.35, \text{SIMILARITY\_THRESHOLD})$ — mặc định $< 0.70$).
+  - **Lớp 2 (Vector Entropy Divergence):** Phân tích độ phân tán điểm số giữa các file quy định khác nhau trong ChromaDB (khi điểm số top 2–3 tài liệu thuộc nhiều file khác nhau, chênh lệch $< 0.08$ và nằm trong dải $[0.35, \text{SIMILARITY\_THRESHOLD})$ — mặc định $< 0.72$).
 - **Công thái học Giọng nói (Voice UI - Rule of Three):**
   - Tuyệt đối không đặt câu hỏi mở chung chung làm người dân bối rối. Hệ thống sinh câu hỏi làm rõ kèm tối đa **2–3 phương án cụ thể** (ví dụ: *"Dạ, Quý khách cần hỏi về Thẻ Căn cước, Đăng ký Tạm trú hay Đăng ký Kết hôn ạ?"*).
 - **Tái thiết kế Truy vấn (Query Reconstruction):**
@@ -206,22 +206,22 @@ flowchart TB
 | **Bộ lọc Mơ hồ (Layer 1 Gate)** | Heuristic Regex & Slot Checking | **$< 0.1\text{ ms}$** | Nhận diện câu thiếu thủ tục, kích hoạt hỏi làm rõ Rule of Three |
 | **Bộ lọc Mơ hồ (Layer 2 Entropy)** | Vector Divergence Score Check (ChromaDB) | $0.03\text{ -- }0.04\text{ s}$ | Phát hiện câu hỏi phân tán ngữ nghĩa giữa nhiều tệp luật |
 | **Quản lý Bộ nhớ Đa lượt** | 2-Tier Architecture (Pinned Slots + 4 Turns) | **$< 0.05\text{ ms}$** | Không bao giờ quên thủ tục gốc; Auto-flush khi người rời đi |
-| **Truy xuất Vector ChromaDB** | HNSW Cosine Index tường minh (`hnsw:space=cosine`, `0.70`) | $0.03\text{ -- }0.04\text{ s}$ | In-domain `0.728–0.790` vs OOD `0.548–0.653`, giữ căn cứ dòng 2 (47 chunks) |
-| **Tổng hợp trả lời RAG (LLM)** | Gemini Flash-Lite (`gemini-flash-lite-latest`, `temp=0.1, timeout=25s`) | Hỗ trợ `chain.stream()` | Chuẩn xác, trích dẫn rõ căn cứ pháp lý, Contextual Header 47 chunks |
+| **Truy xuất Vector ChromaDB** | HNSW Cosine Index tường minh (`hnsw:space=cosine`, `0.72`) | $0.03\text{ -- }0.04\text{ s}$ | In-domain `0.736–0.800` vs OOD `<= 0.709`, giữ căn cứ dòng 2 (55 chunks, 12 thủ tục) |
+| **Tổng hợp trả lời RAG (LLM)** | Gemini Flash-Lite (`gemini-3.1-flash-lite`, `temp=0.1, timeout=25s`) | Hỗ trợ `chain.stream()` | Chuẩn xác, trích dẫn rõ căn cứ pháp lý, Contextual Header 55 chunks |
 | **Luồng phát & Token Streaming TTS**| **Token-to-Speech Streaming** (`query_stream` → `speak_from_token_stream`) | `live-piper` TTFA **0.18 s** (`0.50 s` seq, `-57.66%`) | Bóc tách câu trên token LLM, Piper ONNX warm `~0.14 s` |
 | **Độ ổn định TTS (Circuit Breaker)**| **Stateful Circuit Breaker** (`4.5s x 2`, trần `9.3s`, `OPEN 180s`) | Nhớ lỗi qua lượt | Bỏ qua Edge lỗi tức thì sang Piper ONNX (`CLOSED/OPEN/HALF_OPEN`) |
 | **Tra cứu Web Search Fallback** | Tavily AI Search (`timeout=3.5s`, Gov filter + Temporal Date) | `< 3.5\text{ s}$` / call | Đính kèm Hộp cảnh báo pháp lý và URL nguồn minh bạch |
 | **Thị giác Máy tính (YOLO)** | YOLOv8n (`YOLO_DEVICE=cpu` nhường VRAM cho Whisper) | **$18.8\text{ -- }22.0\text{ ms}$ ($45.5\text{ -- }53\text{ FPS}$)** | Mượt mà, nhận diện người và vật thể tức thời |
-| **Bộ theo dõi MOT Tracking** | IoU Tracker (`RLock`, ẩn ghost `>2`) + bù trừ $\omega_z$ (`/odom`) | **$0.08\text{ ms}$** | Gán Track ID chuẩn xác, giữ ID khi xoay, reset khi mất `/odom > 0.6s` |
+| **Bộ theo dõi MOT Tracking** | Centroid+IoU + **Kalman 2D** (`RLock`, ẩn ghost `>2`) + bù trừ $\omega_z$ (`/odom`) | **$0.03\text{ -- }0.08\text{ ms}$** | Gán Track ID chuẩn xác, giữ ID khi xoay/che khuất ngắn, reset khi mất `/odom > 0.6s` |
 | **Hỏi đáp thị giác Multimodal VQA** | Camera Snapshot + Gemini Vision | $2.15\text{ s}$ | Nhận diện chính xác ngữ cảnh thực tế (khuôn mặt, kính, mic, giấy tờ) |
 | **Cầu nối & Điều hướng Nav2 (Tuần 5)** | Gazebo Sim 10.5.0 + SLAM + Nav2 + IPC `:8765` (`20:57:28`, `RTF ≈ 0.192`) | **8/8 Nav2**, **6/6 Edge**, **26/30 E-Stop** | Non-blocking Action + `goal_id` isolation + BT XML + `PolygonStop=0.16m` |
-| **Tổng hợp kiểm thử tự động** | `unittest` 24 test suites | **209/209 (`208 PASS, 1 xfail`)** | Bao phủ AI, RAG Cache/BM25, STT/Piper Cache, ROS 2 Auth/Single-Node/WS/NLU (`stubbed rclpy`) & Startup Resilience (`176` non-asyncio + `33` asyncio) |
+| **Tổng hợp kiểm thử tự động** | `unittest` 24 test suites | **234/234 (`233 PASS, 1 xfail`)** | Bao phủ AI, RAG Cache/BM25/Anaphora/Overview, STT/Piper Cache, ROS 2 Auth/Single-Node/WS/Contextual Nav/`twist_mux`/`RobotBackend`, Startup Resilience & Hồi quy (`221` offline + `13` runtime) |
 
 ---
 
-## 5. PHÂN TÍCH ĐIỂM NGHẼN KIẾN TRÚC & TRẠNG THÁI XỬ LÝ (CẬP NHẬT 27/11/2026 — SPRINT 6)
+## 5. PHÂN TÍCH ĐIỂM NGHẼN KIẾN TRÚC & TRẠNG THÁI XỬ LÝ (CẬP NHẬT 13/12/2026)
 
-Qua quá trình phát triển và hoàn thiện Sprint 6, **7/8 điểm nghẽn kiến trúc đã được giải quyết dứt điểm** (chỉ còn nhánh Kalman Filter bổ sung khi mất `/odom` ở Điểm nghẽn 4):
+Qua quá trình hoàn thiện Sprint 6 và kiểm toán Wave 1–5, **8/8 điểm nghẽn kiến trúc đã được xử lý trên mã nguồn** (bao gồm **Kalman 2D + bù trừ $\omega_z$** trên `PersonTracker`, và `/estop_lock TRANSIENT_LOCAL p=150` trên `twist_mux`), chỉ giữ có chủ đích 1 ca `@unittest.expectedFailure` đối chiếu cho nhánh Pure IoU đứng độc lập khi tắt Kalman/không có `/odom`:
 
 ```mermaid
 flowchart TD
@@ -231,15 +231,15 @@ flowchart TD
     end
 
     subgraph RAG_Layer["2. Phân hệ Não bộ RAG & Web"]
-        B3["✅ Điểm nghẽn 3: ĐÃ KHẮC PHỤC (17/11)<br/>Contextual Header Prepension ([THỦ TỤC: ...], 47/47 chunks)"]
+        B3["✅ Điểm nghẽn 3: ĐÃ KHẮC PHỤC (17/11)<br/>Contextual Header Prepension ([THỦ TỤC: ...], 55 chunks / 12 thủ tục)"]
         B6["✅ Điểm nghẽn 6: ĐÃ KHẮC PHỤC (18/11)<br/>Giảm HTTP timeout Web Fallback xuống 3.5s"]
         B7["✅ Điểm nghẽn 7: ĐÃ KHẮC PHỤC (Sprint 6)<br/>Lưu trữ bền vững SQLite WAL (`SESSION_DB_PATH`) + Proactive DST"]
     end
 
     subgraph Vision_Layer["3. Phân hệ Thị giác & Điều khiển Robot"]
-        B4["✅ Điểm nghẽn 4: ĐÃ VÁ LÕI (/odom omega_z)<br/>Bù trừ góc quay trên `PersonTracker`; chờ Kalman khi mất `/odom`"]
+        B4["✅ Điểm nghẽn 4: ĐÃ TÍCH HỢP (Kalman 2D + /odom omega_z)<br/>Bù trừ góc quay + Kalman 2D trên `PersonTracker`; giữ 1 xfail ref thuần IoU"]
         B5["✅ Điểm nghẽn 5: ĐÃ KHẮC PHỤC (Sprint 6)<br/>`UnifiedLLMAdapter` (`src/llm_adapter.py`) thống nhất RAG + VQA SDK"]
-        B8["✅ Điểm nghẽn 8: ĐÃ KHẮC PHỤC (19/11)<br/>Tích hợp `twist_mux` + `/estop_lock` (30/30 E-Stop 100%)"]
+        B8["✅ Điểm nghẽn 8: ĐÃ GIA CỐ (Wave 1–5 13/12)<br/>`twist_mux` + `/estop_lock` (`TRANSIENT_LOCAL p=150`) & Comms Watchdog"]
     end
 ```
 
@@ -319,7 +319,7 @@ Dựa trên hiện trạng kỹ thuật tính tới Ngày 3 Tuần 5 (`18/11/202
    - **Pipeline/TTS (`local_tts.py`, `tts.py`, `pipeline.py`):** Cache `shutil.which("piper")`, sinh WAV bytes in-RAM, cache `_wav_cache` 128 mục, tách mệnh đề câu 1 `first_clause_min_chars=40`, minh bạch nhãn log `LLM+TTS_S1=...`, E2E Cold-Miss TTFA **`2,562.6 -> 1,348.4 ms` (`-47.4%`)**, E2E Warm TTFA **`1,141.8 -> 388.6 ms` (`-66.0%`)**, Cold-Start **`4,224.1 -> 2,481.3 ms` (`-41.3%`)**.
 2. **[ĐÃ HOÀN THÀNH] Auto-Discovery không giới hạn số thủ tục & Mở rộng Kho Tri thức (`10 -> 12` thủ tục / `55` chunks):**
    - Gỡ bỏ danh sách hard-code 10 thủ tục tại `_LocalFastIndex` + `active_ood_guard_re` (`retriever.py`), `AmbiguityDetector` Layer 1/2 (`register_procedures_from_docs()` + `_format_doc_procedure_title()`), `SessionSlots.pin_procedure_if_empty()` + `_canonical_procedure_group()` (`dialogue_manager.py` + `pipeline.py`), và bộ lọc NLU ROS 2 (`bridge_client.py`).
-   - Nạp thêm **2 thủ tục hành chính thật** (`thu_tuc_dang_ky_ho_kinh_doanh.txt`, `thu_tuc_cap_lai_the_bao_hiem_y_te.txt`), rebuild ChromaDB đạt **55 chunks**, và bảo vệ bởi **`226/226` Unit Tests (`24 suites`: `213` offline + `13` ROS 2 runtime; `225 PASS`, `1 expected failure`)**.
+   - Nạp thêm **2 thủ tục hành chính thật** (`thu_tuc_dang_ky_ho_kinh_doanh.txt`, `thu_tuc_cap_lai_the_bao_hiem_y_te.txt`), rebuild ChromaDB đạt **55 chunks**, hiệu chuẩn **`SIMILARITY_THRESHOLD=0.72`**, gia cố Guardrail test mic + khóa BM25 OOD boost + chặn câu từ chối làm ô nhiễm `session.turns`, và bảo vệ bởi **`227/227` Unit Tests (`24 suites`: `214` offline + `13` ROS 2 runtime; `226 PASS`, `1 expected failure`)**.
 3. **Điểm còn thiếu sót & Giới hạn thực tế đã ghi nhận (`swarm_e2e_optimization_report.md` Mục 7):**
    - Chờ Cloud LLM (`gemini-3.1-flash-lite` server TTFT `~1.7–2.8s`) và chia sẻ CPU khi chạy đồng thời 4 terminal Gazebo + Nav2 + YOLOv8n (`CPU`) + Piper ONNX (`CPU`) làm lượt hỏi mới có thể lên `~4–5s`.
-   - Còn tồn đọng **Đợt 2 ROS 2** (`ros2_bridge_node.py`: `/estop_lock` `TRANSIENT_LOCAL`, bỏ quét DDS 100 Hz, race condition Goal A/B) khi test sâu trên WSL 2/phần cứng thật, kịch bản Offline 100% (`bge-m3` `1024`-dim / VLM cục bộ), và `1` `@unittest.expectedFailure` pure IoU khi mất `/odom`.
+   - **Đợt 2 ROS 2, Hội thoại Thực chiến & Dẫn đường Ngữ cảnh (`13/12/2026` — Đã hoàn tất trên mã nguồn):** Vá QoS `/estop_lock` (`TRANSIENT_LOCAL` `p=150`), Goal A/B sequence isolation, Comms Watchdog, `PolygonStop=0.26m`, `auto_init_pose=False` + `--auto-init-pose`, trừu tượng hóa `RobotBackend`/`AlphaMiniAdapter`; hoàn thiện Guardrail/Layer 2 câu chào hỏi khả năng, tổng quan RAG đa Điều, Anaphora `<= 12` từ, `_FACET_ANSWER_CUES`, dẫn đường ngữ cảnh động ROS 2 (suy luận từ `last_suggestion` / `last_answer` / `procedure_counter` không hard-code *"chỗ nộp"*), tách đồng hồ chờ phát TTS khỏi `RAG total_sec` trong `finalize()`, cô lập 100% SQLite/Audio/Chime khỏi `data/` và hậu kiểm hồi quy đạt **`234/234` Unit Tests (`24 suites`)**. Hiện chỉ còn chờ kiểm nghiệm live trên WSL 2 / phần cứng thật, kịch bản Offline 100% (`bge-m3` `1024`-dim / VLM cục bộ), và `1` `@unittest.expectedFailure` pure IoU khi mất `/odom`.

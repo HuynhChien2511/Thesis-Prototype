@@ -42,7 +42,17 @@ from src.vision.tracker import PersonTracker, TrackedPerson
 class TestPipelineAndVisionModules(unittest.TestCase):
     """Bộ kiểm thử bổ sung bao phủ các nhánh Pipeline, Vision, HUD, WS Client và SLAM Explorer."""
 
+    def setUp(self):
+        self._tmp_dirs = []
+
+    def tearDown(self):
+        for td in reversed(self._tmp_dirs):
+            td.cleanup()
+
     def _make_isolated_pipeline(self, vision_enabled=False, ros_enabled=False):
+        import tempfile
+        td = tempfile.TemporaryDirectory(prefix="test_pv_")
+        self._tmp_dirs.append(td)
         with patch("src.pipeline.AudioRecorder"), \
              patch("src.pipeline.SpeechToText"), \
              patch("src.pipeline.VideoCaptureThread") as mock_cam_cls, \
@@ -64,6 +74,7 @@ class TestPipelineAndVisionModules(unittest.TestCase):
                 vision_enabled=vision_enabled,
                 ros_enabled=ros_enabled,
                 auto_start_bridge=False,
+                session_db_path=Path(td.name) / "sessions.sqlite3",
             )
             return pipe, mock_ros_client_cls.return_value, mock_ros_mon_cls.return_value
 
@@ -438,7 +449,7 @@ class TestPipelineAndVisionModules(unittest.TestCase):
                     yaml_txt = Path(f"{prefix}.yaml").read_text(encoding="utf-8")
                     self.assertIn("resolution: 0.050000", yaml_txt)
                     self.assertIn("origin: [-1.000000, -2.000000, 0.0]", yaml_txt)
-                    self.assertIn("free_thresh: 0.19", yaml_txt)
+                    self.assertIn("free_thresh: 0.25", yaml_txt)
 
                 # Tia -inf hoặc < range_min phải được coi là vật cản sát rmin (0.08m), không rớt về rmax=10.0m
                 near_scan = SimpleNamespace(
@@ -476,12 +487,16 @@ class TestPipelineAndVisionModules(unittest.TestCase):
                 "is_fallback": False,
                 "interrupted": False,
             }
+            import tempfile
+            td = tempfile.TemporaryDirectory(prefix="test_pv_11_")
+            self._tmp_dirs.append(td)
             pipe = VoiceAgentPipeline(
                 record_mode="ptt",
                 tts_enabled=True,
                 vision_enabled=False,
                 ros_enabled=False,
                 auto_start_bridge=False,
+                session_db_path=Path(td.name) / "sessions.sqlite3",
             )
             try:
                 mock_tts.warm_up.assert_called_once_with(async_load=True)

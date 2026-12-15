@@ -13,6 +13,7 @@ Bao gồm:
 """
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -21,14 +22,6 @@ from unittest.mock import MagicMock, patch
 PROTOTYPE_DIR = Path(__file__).resolve().parent.parent
 if str(PROTOTYPE_DIR) not in sys.path:
     sys.path.append(str(PROTOTYPE_DIR))
-
-# Đảm bảo UTF-8 console
-if sys.stdout.encoding != 'utf-8':
-    try:
-        sys.stdout.reconfigure(encoding='utf-8')
-        sys.stderr.reconfigure(encoding='utf-8')
-    except AttributeError:
-        pass
 
 from src.rag.dialogue_manager import DialogueSessionManager, DialogueSession, SessionSlots
 from src.rag.ambiguity_detector import AmbiguityDetector, AmbiguityResult
@@ -50,14 +43,24 @@ class TestExtendedAdministrativeKnowledge(unittest.TestCase):
         ("thu_tuc_chung_thuc_ban_sao.txt", "Chứng thực"),
         ("thu_tuc_cap_giay_xac_nhan_tinh_trang_hon_nhan.txt", "Tình trạng hôn nhân"),
         ("thu_tuc_cap_doi_giay_phep_lai_xe.txt", "Giấy phép lái xe"),
+        ("thu_tuc_cap_lai_the_bao_hiem_y_te.txt", "Bảo hiểm y tế"),
+        ("thu_tuc_dang_ky_ho_kinh_doanh.txt", "Hộ kinh doanh"),
     ]
 
     def setUp(self):
-        self.session_mgr = DialogueSessionManager(session_timeout_sec=300)
+        self._tmp_dir = tempfile.TemporaryDirectory(prefix="test_knowledge_")
+        self.session_mgr = DialogueSessionManager(
+            session_timeout_sec=300,
+            db_path=Path(self._tmp_dir.name) / "sessions.sqlite3",
+        )
         self.ambiguity_detector = AmbiguityDetector()
 
+    def tearDown(self):
+        self.session_mgr.close()
+        self._tmp_dir.cleanup()
+
     def test_1_all_10_procedure_documents_exist(self):
-        """Xác nhận toàn bộ 10 tệp văn bản quy định đều tồn tại trong thư mục data/ với dung lượng chuẩn."""
+        """Xác nhận toàn bộ 12 tệp văn bản quy định đều tồn tại trong thư mục data/ với dung lượng chuẩn."""
         data_dir = PROTOTYPE_DIR / "data"
         self.assertTrue(data_dir.exists(), "Thư mục prototype/data không tồn tại!")
 
@@ -87,6 +90,8 @@ class TestExtendedAdministrativeKnowledge(unittest.TestCase):
             ("Chứng thực bản sao từ bản chính bằng đại học ở đâu?", "chứng thực bản sao"),
             ("Xin cấp giấy xác nhận tình trạng hôn nhân để vay vốn", "xác nhận tình trạng hôn nhân"),
             ("Thủ tục cấp đổi giấy phép lái xe hạng B2 hết hạn", "cấp đổi giấy phép lái xe"),
+            ("Cấp lại thẻ bảo hiểm y tế bị mất cần giấy tờ gì?", "cấp lại thẻ bảo hiểm y tế"),
+            ("Thủ tục đăng ký hộ kinh doanh nộp hồ sơ ở đâu?", "đăng ký hộ kinh doanh"),
         ]
 
         for query, expected_proc in test_queries:

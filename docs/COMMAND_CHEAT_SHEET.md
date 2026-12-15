@@ -54,7 +54,7 @@ cd d:\Thesis\prototype
 | `3` hoặc `c` | **Demo: Persona Chit-chat** | Bơm câu hỏi: *"Có người yêu chưa?"* $\rightarrow$ Guardrail phản hồi $<0.1\text{ ms}$ |
 | `4` hoặc `d` | **Demo: Thị giác VQA** | Bơm câu hỏi: *"Trước mặt tôi có gì?"* (Chụp webcam + Gemini Vision) |
 | `5` hoặc `e` | **Demo: Web Search Thời tiết** | Bơm câu hỏi tra cứu thời tiết hôm nay |
-| `6` hoặc `f` | **Demo: Hỏi Mơ hồ (Rule-of-3)** | Bơm câu hỏi: *"Tôi muốn làm căn cước"* $\rightarrow$ Kích hoạt `CLARIFYING` |
+| `6` hoặc `f` | **Demo: Hỏi Mơ hồ (Rule-of-3)** | Bơm câu hỏi: *"Làm cái này hết bao nhiêu tiền?"* $\rightarrow$ Kích hoạt `CLARIFYING` |
 | `L` | **Bật Chế độ Lễ tân (`receptionist`)** | Chuyển sang chế độ Lễ tân trực quầy quan sát và chào đón khách |
 | `P` | **Tạm dừng / Tiếp tục Chào (`pause_greeting`)** | Bật / tắt trạng thái tạm dừng lời chào chủ động |
 | `Q` hoặc `ESC` | **Thoát ứng dụng** | Đóng cửa sổ HUD, `pipeline.cleanup()` và kết thúc chương trình |
@@ -75,41 +75,41 @@ python src/rag/ingest.py
 
 ### 1.3. Chạy các Bộ Kiểm thử Tự động Chuẩn hóa (Unittest Suites)
 
-Toàn bộ hệ thống kiểm thử đã được chuẩn hóa sang thư viện tiêu chuẩn `unittest` của Python, hiện gồm **209 ca kiểm thử tự động trên 24 module** (`208 pass, 1 expected failure`):
+Toàn bộ hệ thống kiểm thử đã được chuẩn hóa sang thư viện tiêu chuẩn `unittest` của Python, hiện gồm **234 ca kiểm thử tự động trên 24 module** (`233 pass, 1 expected failure` — cô lập 100% khỏi `data/`):
 
 ```powershell
-# Chạy toàn bộ 209 ca kiểm thử tự động của 24 module (208 PASS / 1 Expected Failure)
+# Chạy 23 suite offline + test_ros2_bridge_runtime.py (233 PASS / 1 Expected Failure)
 python -m unittest discover -s tests
 ```
 
-#### Bảng Danh mục 24 Bộ Kiểm thử Toàn diện (209 Tests):
+#### Bảng Danh mục 24 Bộ Kiểm thử Toàn diện (234 Tests):
 | STT | Phân hệ kiểm thử | Lệnh thực thi chuyên biệt | Mục tiêu kiểm tra | Kết quả |
 | :---: | :--- | :--- | :--- | :---: |
 | **1** | **Chuẩn hóa Văn bản Tiếng Việt** | `python -m unittest tests/test_text_normalizer.py` | Tẩy Markdown, bảo vệ số tiền (`50.000 đồng`), ngày tháng, viết tắt (`CCCD`, `VNeID`, `UBND`). | **8/8 PASS** |
 | **2** | **Bộ theo dõi Thị giác MOT** | `python -m unittest tests/test_tracker_mot.py` | Tính IoU (`1/3`), chống gán trùng ID, TTL lịch sử chào, ẩn ghost track `missing_frames > 2`, giữ biên bbox. | **10/10 PASS** |
 | **3** | **Hàng rào An toàn Guardrail** | `python -m unittest tests/test_guardrail.py` | Lọc rác âm thanh, chửi thề (không chặn `"đc"`/`"100000"`), tán gẫu, lạc đề, Prompt Injection & `<0.02ms`. | **8/8 PASS** |
-| **4** | **Tích hợp Pipeline Guardrail** | `python -m unittest tests/test_pipeline_guardrail.py` | Kiểm tra luồng Process Text $\rightarrow$ Guardrail bypass RAG thông minh (cô lập `vector_db`/`.env`). | **5/5 PASS** |
-| **5** | **CSDL Mở rộng 10 Thủ tục** | `python -m unittest tests/test_knowledge_extended.py` | Kiểm tra 10 file luật, slot, gọi `AdministrativeRAG.query()` anaphora & lọc nhiễu ngưỡng 0.55. | **6/6 PASS** |
+| **4** | **Tích hợp Pipeline Guardrail** | `python -m unittest tests/test_pipeline_guardrail.py` | Kiểm tra luồng Process Text $\rightarrow$ Guardrail bypass RAG thông minh & bảo vệ slot khi chuyển thủ tục bị từ chối. | **6/6 PASS** |
+| **5** | **CSDL Mở rộng 12 Thủ tục** | `python -m unittest tests/test_knowledge_extended.py` | Kiểm tra 12 file luật, slot 12/12, gọi `AdministrativeRAG.query()` anaphora & lọc nhiễu. | **6/6 PASS** |
 | **6** | **Ngữ cảnh Thị giác & VQA** | `python -m unittest tests/test_visual_context.py` | Phân loại câu hỏi thị giác, pause/resume chào hỏi, cận biên & xử lý ngoại lệ Gemini Vision. | **7/7 PASS** |
-| **7** | **Bộ nhớ Đa lượt 2 Tầng** | `python -m unittest tests/test_multiturn_dialogue.py` | Kiểm tra Pinned Slots, bảo toàn nhóm thủ tục, `AWAITING_CLARIFICATION` & Auto-Flush. | **8/8 PASS** |
-| **8** | **Bộ lọc Mơ hồ 2 Lớp** | `python -m unittest tests/test_clarification.py` | Kiểm tra Fast Rule Gate ($<0.1\text{ ms}$), sai khác vector entropy, Rule of Three và Query Reconstruction. | **6/6 PASS** |
-| **9** | **Streaming TTS & Token Stream** | `python -m unittest tests/test_streaming_tts.py` | Tách câu Regex Lookaround (`split_sentences` & `iter_stream_sentences`), `speak_from_token_stream()`, Circuit Breaker. | **8/8 PASS** |
+| **7** | **Bộ nhớ Đa lượt 2 Tầng** | `python -m unittest tests/test_multiturn_dialogue.py` | Kiểm tra Pinned Slots, bảo toàn nhóm thủ tục, `AWAITING_CLARIFICATION` & Auto-Flush. | **9/9 PASS** |
+| **8** | **Bộ lọc Mơ hồ 2 Lớp** | `python -m unittest tests/test_clarification.py` | Kiểm tra Fast Rule Gate ($<0.1\text{ ms}$), Auto-Discovery thủ tục mới, Rule of Three và Query Reconstruction. | **7/7 PASS** |
+| **9** | **Streaming TTS & Token Stream** | `python -m unittest tests/test_streaming_tts.py` | Tách câu Regex Lookaround (`split_sentences` & `iter_stream_sentences`), `speak_from_token_stream()`, Local chime. | **10/10 PASS** |
 | **10** | **Tích hợp Toàn trình Hướng 2** | `python -m unittest tests/test_direction2_integration.py` | STT $\rightarrow$ Clarification (gồm high-score pass) $\rightarrow$ `AdministrativeRAG.query()` & Token-to-Speech. | **7/7 PASS** |
 | **11** | **Circuit Breaker Có Trí Nhớ** | `python -m unittest tests/test_circuit_breaker_conditions.py` | Mock `edge_tts.Communicate`, lag trần 9.3s, streaming Chime offline, đồng hồ `_now_monotonic()` & log `TimeoutError`. | **6/6 PASS** |
 | **12** | **Benchmark Bóc tách 20 Câu** | `python -m unittest tests/test_vietnamese_segmentation_benchmark.py` | Benchmark 20 câu hành chính công + ca biên (`""`, `"   "`, đa số thập phân, chấm lửng dài). | **2/2 PASS (20/20)** |
-| **13** | **Thu âm & Whisper STT** | `python -m unittest tests/test_audio_recorder_stt.py` | Peak normalization, padding 0.3s, `record_until_event` không đụng `stdin`, Whisper STT, `beam_size`/`warm_up`/`_transcribe_lock`. | **13/13 PASS** |
+| **13** | **Thu âm & Whisper STT** | `python -m unittest tests/test_audio_recorder_stt.py` | Peak normalization, padding 0.3s, `record_until_event` không đụng `stdin`, Whisper STT, `beam_size`/`warm_up`/`_transcribe_lock`. | **17/17 PASS** |
 | **14** | **Cầu nối Robot ROS 2 IPC** | `python -m unittest tests/test_ros2_ipc_bridge.py` | Action goal `NavigateToPose`, waypoint lookup, phanh khẩn cấp `/cmd_vel`, `/odom` $\omega_z$, `/battery_state`. | **8/8 PASS** |
-| **15** | **RAG Nâng cao & Token Stream** | `python -m unittest tests/test_rag_advanced.py` | Lọc ngưỡng, Contextual Header + căn cứ dòng 2, `hnsw:space=cosine`, `query_stream()`, Web Fallback. | **10/10 PASS** |
+| **15** | **RAG Nâng cao & Token Stream** | `python -m unittest tests/test_rag_advanced.py` | Lọc ngưỡng, Contextual Header + căn cứ dòng 2, `hnsw:space=cosine`, `query_stream()`, Web Fallback. | **13/13 PASS** |
 | **16** | **Kiểm thử Phủ định & Giới hạn** | `python -m unittest tests/test_negative_and_stress.py` | Prompt Injection thuần, Stress 5.280 ký tự + `split_sentences`, `NaN`/`Inf` audio, Barge-in `<50ms` PASS, 1 xfail. | **7/7 PASS (1 xfail)** |
-| **17** | **Động cơ Local Offline TTS** | `python -m unittest tests/test_local_tts.py` | Local TTS trong `TemporaryDirectory`, siết Piper/SAPI không lọt chime, WAV Cache & Hybrid fallback. | **8/8 PASS** |
-| **18** | **Runtime ROS 2 IPC & Voice Router** | `python -m unittest tests/test_ros2_bridge_runtime.py` | E2E WS `<50ms`, Token Auth `401`, Single-`ros2`, WS fragmentation/cap/WSL, NLU guards & Nav2 sync. | **12/12 PASS** |
+| **17** | **Động cơ Local Offline TTS** | `python -m unittest tests/test_local_tts.py` | Local TTS trong `TemporaryDirectory`, siết Piper/SAPI, WAV Cache & Hybrid fallback. | **9/9 PASS** |
+| **18** | **Runtime ROS 2 IPC & Voice Router** | `python -m unittest tests/test_ros2_bridge_runtime.py` | E2E WS `<50ms`, Token Auth `401`, Single-`ros2`, WS fragmentation/cap/WSL, NLU guards & Nav2 sync. | **13/13 PASS** |
 | **19** | **Benchmark Tooling Tuần 5** | `python -m unittest tests/test_benchmark_week5_report.py` | Toán học thống kê mô tả, tương quan `request_id`, `map_xy` & báo cáo Tuần 5. | **4/4 PASS** |
 | **20** | **Node ROS 2 Bridge (Stubbed `rclpy`)** | `python -m unittest tests/test_ros2_bridge_node.py` | E-Stop 100 Hz, `twist_mux` + `/estop_lock`, hủy goal, cô lập `goal_id`, `server_is_ready()`. | **7/7 PASS** |
-| **21** | **Web Search Fallback (`Tavily`)** | `python -m unittest tests/test_web_search_rag.py` | `TavilyWebSearch`, `BM25Lite`/Anaphora/Web Fallback hardening, RAG 3-tier Cache & `warm_up()`. | **11/11 PASS** |
-| **22** | **Pipeline & Vision Modules mở rộng** | `python -m unittest tests/test_pipeline_and_vision_modules.py` | Chọn làm rõ `"1"`, VQA/ROS/`cleanup`, `detector`, HUD `None`-safe, `camera`, `ws_client`, SLAM `0.19`/`-inf`. | **10/10 PASS** |
+| **21** | **Web Search Fallback (`Tavily`)** | `python -m unittest tests/test_web_search_rag.py` | `TavilyWebSearch`, `BM25Lite`/Anaphora/Web Fallback hardening, RAG 3-tier Cache & `warm_up()`. | **13/13 PASS** |
+| **22** | **Pipeline & Vision Modules mở rộng** | `python -m unittest tests/test_pipeline_and_vision_modules.py` | Chọn làm rõ `"1"`, VQA/ROS/`cleanup`, `detector`, HUD `None`-safe, `camera`, `ws_client`, SLAM `0.19`/`-inf`. | **11/11 PASS** |
 | **23** | **Khởi động An toàn & Resilience** | `python -m unittest tests/test_startup_resilience.py` | Chống fatal khi khởi động mic/STT/YOLO/Vision/ROS/SQLite/HUD & cleanup `boot_pool`. | **10/10 PASS** |
-| **24** | **Sprint 6, Audit & Tối ưu Hệ thống** | `python -m unittest tests/test_sprint6_enhancements.py` | `UnifiedLLMAdapter`, SQLite WAL, Proactive DST, Barge-in `<50ms`, Audit Regression & 5 Tối ưu. | **28/28 PASS** |
-| — | **TỔNG HỢP TOÀN BỘ HỆ THỐNG** | `python -m unittest discover -s tests` | **20 suites non-asyncio (`176`) + 4 suites asyncio (`33`)** | **209/209 (1 xfail)** |
+| **24** | **Sprint 6, Audit, Hội thoại & ROS 2 Ngữ cảnh** | `python -m unittest tests/test_sprint6_enhancements.py` | `UnifiedLLMAdapter`, SQLite WAL, Proactive DST, Barge-in `<50ms`, Audit Wave 1–5, Hội thoại RAG đa lượt & Dẫn đường Ngữ cảnh ROS 2. | **36/36 PASS** |
+| — | **TỔNG HỢP TOÀN BỘ HỆ THỐNG** | `python -m unittest discover -s tests` | **23 suites offline (`221`) + `test_ros2_bridge_runtime` (`13`)** | **234/234 (1 xfail)** |
 
 ---
 

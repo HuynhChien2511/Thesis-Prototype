@@ -183,13 +183,31 @@ Sau khi chạy thử khép kín 4 terminal (Gazebo + Nav2 + ROS 2 Bridge + AI Mi
 1. **Xử lý cục bộ xuống mức mili-giây / dưới nửa giây:** Truy xuất Fast-Path nội bộ (`_LocalFastIndex`) đạt **`0.001s`** (`~1 ms` so với `408 ms` Dense Embedding ban đầu); Piper ONNX tổng hợp câu 1 chỉ mất **`0.29–0.42s`** lúc máy rảnh; các câu lặp lại trúng `_response_cache` hoặc Guardrail/Ambiguity phản hồi **`< 0.5s`**.
 2. **Độ trễ E2E trên benchmark chuẩn giảm sâu & không mất độ chính xác:** Cold TTFA giảm **`-47.4%`**, Warm TTFA giảm **`-66.0%`**, Cold-Start giảm **`-41.3%`**, đạt **`11/11 PASS` Accuracy Gate**.
 3. **Mở rộng tri thức linh hoạt (Auto-Discovery `N` thủ tục):** Đã loại bỏ danh sách hard-code `10` thủ tục; việc nạp thêm văn bản mới (đã kiểm chứng trên `12` thủ tục / `55` chunks) tự động cập nhật Fast-Path, OOD guard, Bộ lọc Mơ hồ và Ghim ngữ cảnh đa lượt.
-4. **Độ phủ kiểm thử & an toàn cầu nối ROS 2 Batch 1:** Bảo vệ bởi **`226/226` ca kiểm thử** (`24 suites`: `225 PASS`, `1` `@unittest.expectedFailure` kiến trúc có chủ đích), bổ sung `ROS_BRIDGE_TOKEN`, single-active `ros2`, và chống bắt nhầm lệnh điều hướng.
+4. **Độ phủ kiểm thử & an toàn cầu nối ROS 2 Batch 1:** Bảo vệ bởi **`234/234` ca kiểm thử** (`24 suites`: `233 PASS`, `1` `@unittest.expectedFailure` kiến trúc có chủ đích — cập nhật `13/12/2026`), bổ sung `ROS_BRIDGE_TOKEN`, single-active `ros2`, dẫn đường ngữ cảnh động không hard-code, và chống bắt nhầm lệnh điều hướng.
 
 ### 7.3. Những điểm còn thiếu sót & giới hạn khách quan cần lưu ý
 1. **Phụ thuộc độ trễ máy chủ Cloud LLM (~`1.7–2.8s` lượt mới):** Với `gemini-3.1-flash-lite` (`thinking_level=minimal`), phần lớn thời gian chờ khi hỏi câu mới chưa từng cache vẫn nằm ở phía **máy chủ Google API (`llm_tok0`: `1.66–2.80s`)**, nằm ngoài tầm kiểm soát của tối ưu cục bộ.
 2. **Tranh chấp CPU khi chạy dồn toàn bộ trên 1 laptop (~`4–5s` thực tế):** Khi bật đồng thời Gazebo + Nav2 + RViz2 (WSL 2) + Camera YOLOv8n (`CPU`) + Whisper `medium` (`CUDA`) + Piper ONNX (`CPU`), chia sẻ CPU làm độ trễ thực tế câu 1 tăng từ `~2.5–3.2s` (đo lẻ) lên **`~4–5s`**.
 3. **Độ nhạy mic thật với Whisper `small` và phụ thuộc cấu hình OS:** Whisper `small` chỉ đạt `0% CER` trên âm thanh sạch; ngoài thực tế với mic tai nghe có tạp âm/DSP Windows, `small` dễ sai hơn `medium` (khuyến nghị đặt `WHISPER_MODEL=medium` trong `.env` khi demo mic thật và tắt `Audio enhancements -> Off` trong Windows Sound Settings).
-4. **Backlog ROS 2 Đợt 2 & Chế độ Offline 100% ([`POST_DEMO_BUG_BACKLOG.md`](file:///d:/Thesis/prototype/docs/POST_DEMO_BUG_BACKLOG.md)):**
-   - Các điểm kỹ thuật trên [`ros2_bridge_node.py`](file:///d:/Thesis/prototype/src/ros/ros2_bridge_node.py) (`/estop_lock` QoS `TRANSIENT_LOCAL`, bỏ quét DDS graph `100 Hz`, race condition Goal A/B, thread-safety `rclpy`) vẫn thuộc **Đợt 2** cần tinh chỉnh & kiểm chứng trực tiếp sâu trên WSL 2 / phần cứng thật.
+4. **Backlog ROS 2 Đợt 2 (ĐÃ XỬ LÝ `13/12/2026`) & Chế độ Offline 100% ([`POST_DEMO_BUG_BACKLOG.md`](file:///d:/Thesis/prototype/docs/POST_DEMO_BUG_BACKLOG.md)):**
+   - Các điểm kỹ thuật trên [`ros2_bridge_node.py`](file:///d:/Thesis/prototype/src/ros/ros2_bridge_node.py) (`/estop_lock` QoS `TRANSIENT_LOCAL` `p=150`, bỏ quét DDS graph `100 Hz`, race condition Goal A/B, thread-safety `rclpy` & Comms Watchdog) **đã được xử lý** trong kiểm toán `13/12/2026`, hiện chỉ chờ chạy kiểm nghiệm trực tiếp sâu trên WSL 2 / phần cứng thật.
    - Kịch bản **Offline 100% không Internet** (tự tách thư mục `vector_db` `3072`-dim Gemini vs `1024`-dim Ollama `bge-m3`, fallback VLM cục bộ cho VQA) hiện chưa triển khai.
    - Còn giữ `1` `@unittest.expectedFailure` trong [`test_negative_and_stress.py`](file:///d:/Thesis/prototype/tests/test_negative_and_stress.py) phản ánh giới hạn tracker thuần IoU khi mất dữ liệu `/odom`.
+
+---
+
+## 8. Hiệu Chuẩn Ngưỡng Similarity Threshold, Guardrail Test Mic & Bảo Vệ Khung Nhớ (`09/12/2026`)
+
+Qua theo dõi thực tế sau đợt hợp nhất (`"alo alo 123456"` vẫn đi qua RAG và các câu nhảm bị từ chối vẫn bị ghi vào khung nhớ trượt `max_history_turns=5`), đã tiến hành đo đạc lại trực tiếp trên **ChromaDB 12 thủ tục / 55 chunks (`gemini-embedding-001`)** với **33 truy vấn thực nghiệm** (`4` test mic + `5` OOD + `24` in-domain):
+
+### 8.1. Kết quả đo đạc Cosine & Hybrid BM25 (33 mẫu)
+- **Nhóm Test Mic / Nhảm (`4` mẫu):** `"alo alo 123456"` (`0.6054`), `"alo 1234567"` (`0.6198`), `"Alo một hai ba bốn năm sáu bảy"` (`0.6357`), `"test mic kiểm tra âm thanh"` (`0.5754`). *(Điểm Cosine tối đa chỉ `0.6357`, nhưng trước đây vẫn lọt vào RAG + Web Fallback do `GuardrailManager` chỉ khớp cứng `"alo 123"`).*
+- **Nhóm Ngoài Phạm Vi OOD (`5` mẫu):** `"Thời tiết..."` (`0.5522`), `"Giá vàng..."` (`0.5724`), `"Thủ tục xin visa..."` (`0.6551` thuần — bị `_hybrid_bm25_fusion` cộng từ khóa chung lên `0.7078`), `"Thủ tục đăng ký xe máy..."` (`0.6758`), `"Làm thẻ căn cước cho chó?"` (`0.7085`).
+- **Nhóm Trong Phạm Vi (`24` mẫu = `12` câu chuẩn + `12` câu ngắn tự nhiên 3–6 từ):** `12` câu chuẩn đạt **`0.7687 – 0.7996`** (Hybrid `0.8534 – 0.9050`); `12` câu cộc lốc tự nhiên thấp nhất là *"sao y bản chính bao nhiêu tiền"* (`0.7358`, Hybrid `0.8133`).
+- **Chốt ngưỡng mới `SIMILARITY_THRESHOLD = 0.72`:** Nằm chính giữa khoảng tách biệt giữa OOD/bẫy (`<= 0.7085`) và câu In-Domain ngắn nhất (`>= 0.7358`).
+
+### 8.2. Các chỉnh sửa đã triển khai & kiểm chứng
+- **[`src/rag/guardrail.py`](file:///d:/Thesis/prototype/src/rag/guardrail.py):** Bổ sung `_mic_test_noise_regex` vào Tier 1.3 chặn `< 1ms` mọi biến thể `"alo alo 123456"`, `"alo một hai ba..."`, `"test mic kiểm tra âm thanh"`, dãy số test.
+- **[`src/pipeline.py`](file:///d:/Thesis/prototype/src/pipeline.py):** Chặn ghi vào `session.turns` (`max_history_turns=5`), không cho `session.slots.update_from_query()` / `pin_procedure_if_empty()` chạy và tắt `suggest_next_questions()` khi câu trả lời là `error` / `refusal` / `clarification` hoặc `local` từ chối (`found_in_docs=False`).
+- **[`src/rag/retriever.py`](file:///d:/Thesis/prototype/src/rag/retriever.py), [`src/config.py`](file:///d:/Thesis/prototype/src/config.py), [`.env.example`](file:///d:/Thesis/prototype/.env.example):** Khóa `_hybrid_bm25_fusion()` không nâng điểm truy vấn khớp OOD guard (giữ Visa `0.6551 < 0.72`) và cập nhật mặc định **`SIMILARITY_THRESHOLD=0.72`**.
+- **Kết quả kiểm thử sau chỉnh sửa (24 suites) và Kiểm toán + Tối ưu Thực chiến (`13/12/2026`):** **`234/234` ca kiểm thử** (`221` offline trong sandbox [`220 PASS, 1 expected failure`] + `13` ROS 2 runtime ngoài sandbox [`13 PASS`] $\to$ **`233 PASS`, `1 expected failure`, `0 lỗi/fail`**; đã xử lý toàn bộ Đợt 2 ROS 2 safety trên `ros2_bridge_node.py` / `twist_mux.yaml` / `nav2_waffle_params.yaml`, hội thoại RAG đa lượt + dẫn đường ngữ cảnh động ROS 2, tách đồng hồ TTS khỏi `finalize()`, và cô lập test sạch `data/`).

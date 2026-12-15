@@ -236,11 +236,14 @@ class TestROS2BridgeNodeLogic(unittest.TestCase):
         sys.modules.pop("src.ros.ros2_bridge_node", None)
         cls._modules_patch.stop()
 
-    def _make_node(self, clock_box=None, cmd_vel_type="auto"):
+    def _make_node(self, clock_box=None, cmd_vel_type="auto", auto_init_pose=False):
         mono_fn = (lambda: clock_box[0]) if clock_box is not None else self.bridge_mod.time.monotonic
         with patch.object(self.bridge_mod.threading, "Thread", return_value=MagicMock()), \
              patch.object(self.bridge_mod.time, "monotonic", side_effect=mono_fn):
-            node = self.bridge_mod.AIVoiceIPCBridgeNode(cmd_vel_type=cmd_vel_type)
+            node = self.bridge_mod.AIVoiceIPCBridgeNode(
+                cmd_vel_type=cmd_vel_type,
+                auto_init_pose=auto_init_pose,
+            )
         return node
 
     def test_1_estop_hold_wall_sim_cancel_and_ceiling(self):
@@ -373,7 +376,11 @@ class TestROS2BridgeNodeLogic(unittest.TestCase):
     def test_5_telemetry_callbacks_and_auto_init_pose_safety_guard(self):
         """5. Kiểm tra /odom, chuẩn hóa /battery_state (>1.0 chia 100), và bảo vệ không ghi đè AMCL khi xe đã chạy xa."""
         clock = [1000.0]
-        node = self._make_node(clock_box=clock)
+        # Mặc định auto_init_pose phải là False để bảo vệ robot thật khỏi ghi đè (0,0)
+        safe_default_node = self._make_node(clock_box=clock)
+        self.assertFalse(safe_default_node.auto_init_pose)
+
+        node = self._make_node(clock_box=clock, auto_init_pose=True)
         with patch.object(self.bridge_mod.time, "monotonic", side_effect=lambda: clock[0]):
             # Xe đứng yên ở gốc sau 3s boot -> cho phép auto init pose
             clock[0] = 1003.0

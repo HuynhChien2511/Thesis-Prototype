@@ -11,10 +11,12 @@ Chức năng:
 """
 import asyncio
 import json
+import math
 import os
 import re
 import threading
 import time
+from abc import ABC, abstractmethod
 from typing import Any, Callable, Dict, Optional, Tuple
 
 import requests
@@ -22,6 +24,7 @@ import requests
 from src.ros.protocol import (
     DEFAULT_BRIDGE_PORT,
     lookup_waypoint,
+    match_waypoint_in_text,
     normalize_vietnamese_slug,
     resolve_waypoint_key,
 )
@@ -74,11 +77,20 @@ MOTION_RULES = [
     ),
 ]
 
-NAVIGATION_TRIGGER_PATTERNS = [
-    r"\b(dẫn|đưa)\s+(?:(?:tôi|em|anh|chị|bác|cô|chú|mình|quý\s+khách|khách)\s+)?(tới|đến|ra|về|vào|qua|lên|xuống|đi)\b",
-    r"\b(đi|chạy|di\s+chuyển|quay|trở)\s+(tới|đến|ra|về|vào|qua|lại)\b",
-    r"\bchỉ\s+(?:đường|lối)\s+(?:tới|đến|ra|về|vào|qua)\b",
+NAVIGATION_EXPLICIT_LEAD_PATTERNS = [
+    r"\b(dẫn|đưa|dắt)\s+(?:(?:tôi|tối|tui|tớ|em|anh|chị|bác|cô|chú|mình|quý\s+khách|khách)\s+)?(tới|đến|đếm|ra|về|vào|qua|lên|xuống|đi)\b",
+    r"\bchỉ\s+(?:đường|lối)\s+(?:tới|đến|đếm|ra|về|vào|qua)\b",
 ]
+
+NAVIGATION_TRIGGER_PATTERNS = [
+    *NAVIGATION_EXPLICIT_LEAD_PATTERNS,
+    r"\b(đi|chạy|di\s+chuyển|quay|trở|mời)\s+(tới|đến|đếm|ra|về|vào|qua|lại)\b",
+]
+
+INLINE_WAYPOINT_PREP_PATTERN = re.compile(
+    r"\b(?:tới|đến|đếm|qua|về|vào|ra)\s+"
+    r"(?:phòng|bàn|quầy|trạm|bộ\s+phận|chỗ|khu\s+vực|một\s+cửa|công\s+chứng|bàn\s+hướng\s+dẫn|trạm\s+sạc)\b"
+)
 
 DIRECT_DESTINATION_PREFIX_PATTERN = re.compile(
     r"^(?:(?:dạ|vâng|ờ|à|ơi|robot(?:\s+ơi)?|em(?:\s+ơi)?|trợ\s+lý(?:\s+ơi)?|"
@@ -117,7 +129,57 @@ INFO_QUERY_EXCLUSION_PATTERN = re.compile(
 )
 
 
-def parse_robot_voice_command(text: str) -> Optional[Dict[str, Any]]:
+CONTEXTUAL_NAV_REF_PATTERN = re.compile(
+    r"(?:^|_)(?:(?:cho|noi|quay|ban|phong|bo_phan|dia_diem)_"
+    r"(?:nop(?:_ho_so)?|lam(?:_thu_tuc)?|giai_quyet|tiep_nhan|huong_dan|thu_tuc|nay|do)"
+    r"|(?:den|toi|qua|ve|ra)_(?:do|nay|kia))(?:$|_)"
+)
+
+
+def is_contextual_navigation_reference(text: str) -> bool:
+    """Nhận diện các cụm quy chiếu địa điểm nộp/làm thủ tục theo ngữ cảnh hội thoại (không hard-code điểm đến)."""
+    slug = normalize_vietnamese_slug(text)
+    return bool(slug and CONTEXTUAL_NAV_REF_PATTERN.search(slug))
+
+
+def resolve_contextual_waypoint(context: Optional[Dict[str, Any]]) -> Tuple[Optional[str], Optional[str]]:
+    """
+    Suy luận động waypoint từ ngữ cảnh hội thoại (câu gợi ý trước, câu trả lời gần nhất, quầy thủ tục).
+    Trả về `(waypoint_key, external_counter_name)`.
+    """
+    if not isinstance(context, dict):
+        return None, None
+
+    candidates = []
+    if context.get("last_suggestion"):
+        candidates.append(str(context["last_suggestion"]))
+    if context.get("last_answer"):
+        candidates.append(str(context["last_answer"]))
+    recent_answers = context.get("recent_answers")
+    if isinstance(recent_answers, (list, tuple)):
+        for ans in reversed(recent_answers):
+            if ans:
+                candidates.append(str(ans))
+
+    for snippet in candidates:
+        key = match_waypoint_in_text(snippet)
+        if key:
+            return key, None
+
+    counter_name = str(context.get("procedure_counter") or "").strip()
+    if counter_name:
+        key = match_waypoint_in_text(counter_name)
+        if key:
+            return key, None
+        return None, counter_name
+
+    return None, None
+
+
+def parse_robot_voice_command(
+    text: str,
+    context: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
     """
     Phân tích chuỗi câu nói tiếng Việt thành ý định điều khiển Robot (<1ms).
     Trả về None nếu là câu hỏi thông thường (không phải lệnh điều khiển robot).
@@ -142,16 +204,15 @@ def parse_robot_voice_command(text: str) -> Optional[Dict[str, Any]]:
         }
 
     # 3. Kiểm tra yêu cầu dẫn đường theo địa danh (Semantic Waypoints)
-    slug = normalize_vietnamese_slug(q_lower)
-    from src.ros.protocol import WAYPOINT_ALIASES
+    best_key: Optional[str] = match_waypoint_in_text(q_lower)
 
-    best_key: Optional[str] = None
-    for alias in sorted(WAYPOINT_ALIASES.keys(), key=len, reverse=True):
-        if re.search(rf"(?:^|_){re.escape(alias)}(?:$|_)", slug):
-            best_key = WAYPOINT_ALIASES[alias]
-            break
-
-    has_explicit_nav = any(re.search(pat, q_lower) for pat in NAVIGATION_TRIGGER_PATTERNS)
+    has_explicit_lead = any(re.search(pat, q_lower) for pat in NAVIGATION_EXPLICIT_LEAD_PATTERNS)
+    has_generic_move_nav = any(re.search(pat, q_lower) for pat in NAVIGATION_TRIGGER_PATTERNS)
+    # Tránh 'chạy tới một chút' / 'chạy tới' (cmd_vel move_forward) bị nuốt nhầm thành 'unknown_waypoint'
+    is_bare_motion_phrase = any(
+        re.search(pat, q_lower) for patterns, *_rest in MOTION_RULES for pat in patterns
+    ) and best_key is None and not SPATIAL_PLACE_NOUN_PATTERN.search(q_lower)
+    has_explicit_nav = has_explicit_lead or (has_generic_move_nav and not is_bare_motion_phrase)
     has_direct_prefix = bool(DIRECT_DESTINATION_PREFIX_PATTERN.search(q_lower))
     has_info_query = bool(INFO_QUERY_EXCLUSION_PATTERN.search(q_lower))
     has_interrogative = bool(INTERROGATIVE_EXCLUSION_PATTERN.search(q_lower))
@@ -160,11 +221,18 @@ def parse_robot_voice_command(text: str) -> Optional[Dict[str, Any]]:
     is_nav_command = False
     if has_explicit_nav and not has_interrogative and not starts_with_procedural:
         is_nav_command = True
-    elif has_direct_prefix and not has_info_query and not starts_with_procedural:
+    elif (
+        has_direct_prefix
+        or (best_key is not None and INLINE_WAYPOINT_PREP_PATTERN.search(q_lower))
+    ) and not has_info_query and not has_interrogative and not starts_with_procedural:
         if best_key is not None or SPATIAL_PLACE_NOUN_PATTERN.search(q_lower):
             is_nav_command = True
 
     if is_nav_command:
+        external_counter: Optional[str] = None
+        if best_key is None and context and is_contextual_navigation_reference(q_lower):
+            best_key, external_counter = resolve_contextual_waypoint(context)
+
         if best_key:
             display = WAYPOINT_DISPLAY_NAMES.get(best_key, best_key)
             return {
@@ -172,6 +240,17 @@ def parse_robot_voice_command(text: str) -> Optional[Dict[str, Any]]:
                 "target_name": best_key,
                 "display_name": display,
                 "speak_text": f"Dạ, xin mời quý khách đi theo em tới {display} ạ.",
+            }
+
+        if external_counter:
+            return {
+                "intent": "unknown_waypoint",
+                "speak_text": (
+                    f"Dạ, thủ tục này thực hiện tại {external_counter}. "
+                    "Trong khu vực hiện tại em chỉ hỗ trợ dẫn đường tới Phòng Tiếp nhận Một cửa, "
+                    "Bàn Hướng dẫn, Phòng Công chứng hoặc Trạm Sạc pin. "
+                    "Quý khách có muốn đến điểm nào trong số trên không ạ?"
+                ),
             }
 
         # Người dùng ra lệnh đi tới một nơi không có trong bản đồ Semantic
@@ -217,14 +296,18 @@ class ROSBridgeClient:
             else auth_token.strip()
         )
         self._session = requests.Session()
+        self._session.trust_env = False
+        self._estop_session = requests.Session()
+        self._estop_session.trust_env = False
         if self.auth_token:
-            self._session.headers.update(
-                {
-                    "Authorization": f"Bearer {self.auth_token}",
-                    "X-Bridge-Token": self.auth_token,
-                }
-            )
+            headers = {
+                "Authorization": f"Bearer {self.auth_token}",
+                "X-Bridge-Token": self.auth_token,
+            }
+            self._session.headers.update(headers)
+            self._estop_session.headers.update(headers)
         self._session_lock = threading.Lock()
+        self._estop_lock = threading.Lock()
         self._last_battery_warn_ts: float = 0.0
 
     def _safe_get(self, path: str, timeout: float) -> Optional[requests.Response]:
@@ -238,7 +321,8 @@ class ROSBridgeClient:
                     resp = self._session.post(f"{self.base_url}{path}", timeout=timeout)
                 else:
                     resp = self._session.post(f"{self.base_url}{path}", json=json_payload, timeout=timeout)
-            return resp.json()
+            data = resp.json()
+            return data if isinstance(data, dict) else {"ok": False, "ros_connected": False, "error": "Invalid JSON response"}
         except Exception as exc:
             return {"ok": False, "ros_connected": False, "error": str(exc)}
 
@@ -253,7 +337,8 @@ class ROSBridgeClient:
         try:
             resp = self._safe_get("/health", timeout=timeout)
             if resp is not None and resp.status_code == 200:
-                return resp.json()
+                data = resp.json()
+                return data if isinstance(data, dict) else None
         except Exception:
             pass
         return None
@@ -262,7 +347,8 @@ class ROSBridgeClient:
         try:
             resp = self._safe_get("/api/telemetry", timeout=timeout)
             if resp is not None and resp.status_code == 200:
-                return resp.json()
+                data = resp.json()
+                return data if isinstance(data, dict) else None
         except Exception:
             pass
         return None
@@ -270,12 +356,26 @@ class ROSBridgeClient:
     def get_angular_velocity(self, timeout: float = 0.25) -> float:
         """Lấy vận tốc góc omega_z (rad/s) từ /odom phục vụ bù trừ camera Tracker."""
         telemetry = self.get_telemetry(timeout=timeout)
-        if not telemetry:
+        if not isinstance(telemetry, dict):
             return 0.0
-        return float(telemetry.get("odom", {}).get("angular_w", 0.0))
+        odom = telemetry.get("odom")
+        if not isinstance(odom, dict):
+            return 0.0
+        try:
+            val = float(odom.get("angular_w", 0.0))
+            return val if math.isfinite(val) else 0.0
+        except (TypeError, ValueError):
+            return 0.0
 
     def emergency_stop(self, timeout: float = 0.5) -> Dict[str, Any]:
-        return self._safe_post("/api/stop", timeout=timeout)
+        # Kênh ưu tiên riêng: không bị block nếu luồng khác đang đợi /api/navigate
+        try:
+            with self._estop_lock:
+                resp = self._estop_session.post(f"{self.base_url}/api/stop", timeout=timeout)
+            data = resp.json()
+            return data if isinstance(data, dict) else {"ok": False, "ros_connected": False, "error": "Invalid JSON response"}
+        except Exception as exc:
+            return {"ok": False, "ros_connected": False, "error": str(exc)}
 
     def send_cmd_vel(
         self,
@@ -310,12 +410,16 @@ class ROSBridgeClient:
     def init_pose(self, x: float = 0.0, y: float = 0.0, theta: float = 0.0, timeout: float = 0.8) -> Dict[str, Any]:
         return self._safe_post("/api/init_pose", timeout=timeout, json_payload={"x": x, "y": y, "theta": theta})
 
-    def execute_voice_command(self, text: str) -> Optional[Dict[str, Any]]:
+    def execute_voice_command(
+        self,
+        text: str,
+        context: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
         """
         Kiểm tra xem câu nói có phải khẩu lệnh Robot không; nếu đúng thì thực thi qua IPC Bridge
         và trả về kết quả để VoiceAgentPipeline phản hồi ngay lập tức.
         """
-        cmd = parse_robot_voice_command(text)
+        cmd = parse_robot_voice_command(text, context=context)
         if cmd is None:
             return None
 
@@ -467,6 +571,8 @@ class ROSBridgeMonitor:
                         msg = json.loads(raw)
                     except json.JSONDecodeError:
                         continue
+                    if not isinstance(msg, dict):
+                        continue
                     event = str(msg.get("event", "")).lower()
                     if not event or event in ("connected", "pong", "command_dispatched"):
                         continue
@@ -498,3 +604,105 @@ class ROSBridgeMonitor:
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=2.5)
         self._thread = None
+
+
+class RobotIntentParser:
+    """Bộ phân tích khẩu lệnh điều khiển Robot độc lập phần cứng (tái sử dụng cho ROS 2 & Alpha Mini)."""
+
+    def parse(self, text: str) -> Optional[Dict[str, Any]]:
+        return parse_robot_voice_command(text)
+
+
+class RobotBackend(ABC):
+    """Giao diện trừu tượng hóa phần cứng robot cho phép gắn ROS 2 hoặc robot cá nhân (Alpha Mini)."""
+
+    @abstractmethod
+    def is_available(self) -> bool:
+        raise NotImplementedError
+
+    @abstractmethod
+    def stop(self) -> Dict[str, Any]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def move(self, linear_x: float, angular_z: float, duration_sec: float = 1.5) -> Dict[str, Any]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def navigate(self, target_name: str) -> Dict[str, Any]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def cancel(self) -> Dict[str, Any]:
+        raise NotImplementedError
+
+    def perform_gesture(self, gesture_name: str) -> Dict[str, Any]:
+        return {"ok": False, "supported": False, "gesture": gesture_name, "error": "Unsupported on this robot backend"}
+
+    def set_eye_led(self, color: str = "blue", mode: str = "solid") -> Dict[str, Any]:
+        return {"ok": False, "supported": False, "color": color, "mode": mode, "error": "Unsupported on this robot backend"}
+
+    def get_telemetry(self) -> Optional[Dict[str, Any]]:
+        return None
+
+
+class ROS2BridgeBackend(RobotBackend):
+    """Triển khai RobotBackend sử dụng cầu nối ROSBridgeClient (TurtleBot3 / Gazebo / ROS 2 Nav2)."""
+
+    def __init__(self, client: Optional[ROSBridgeClient] = None):
+        self.client = client or ROSBridgeClient()
+
+    def is_available(self) -> bool:
+        return self.client.is_bridge_alive()
+
+    def stop(self) -> Dict[str, Any]:
+        return self.client.emergency_stop()
+
+    def move(self, linear_x: float, angular_z: float, duration_sec: float = 1.5) -> Dict[str, Any]:
+        return self.client.send_cmd_vel(linear_x=linear_x, angular_z=angular_z, duration_sec=duration_sec)
+
+    def navigate(self, target_name: str) -> Dict[str, Any]:
+        return self.client.navigate_to(target_name=target_name)
+
+    def cancel(self) -> Dict[str, Any]:
+        return self.client.cancel_navigation()
+
+    def get_telemetry(self) -> Optional[Dict[str, Any]]:
+        return self.client.get_telemetry()
+
+
+class AlphaMiniAdapter(RobotBackend):
+    """Bộ chuyển đổi khung (Adapter Scaffold) cho robot cá nhân UBTECH Alpha Mini."""
+
+    def __init__(self, robot_ip: str = "127.0.0.1", port: int = 8800):
+        self.robot_ip = robot_ip
+        self.port = port
+        self.connected = False
+
+    def is_available(self) -> bool:
+        return self.connected
+
+    def stop(self) -> Dict[str, Any]:
+        return {"ok": self.connected, "backend": "alpha_mini", "action": "stop"}
+
+    def move(self, linear_x: float, angular_z: float, duration_sec: float = 1.5) -> Dict[str, Any]:
+        return {
+            "ok": self.connected,
+            "backend": "alpha_mini",
+            "action": "walk",
+            "linear_x": linear_x,
+            "angular_z": angular_z,
+            "duration_sec": duration_sec,
+        }
+
+    def navigate(self, target_name: str) -> Dict[str, Any]:
+        return {"ok": False, "supported": False, "backend": "alpha_mini", "target_name": target_name}
+
+    def cancel(self) -> Dict[str, Any]:
+        return self.stop()
+
+    def perform_gesture(self, gesture_name: str) -> Dict[str, Any]:
+        return {"ok": self.connected, "supported": True, "backend": "alpha_mini", "gesture": gesture_name}
+
+    def set_eye_led(self, color: str = "blue", mode: str = "solid") -> Dict[str, Any]:
+        return {"ok": self.connected, "supported": True, "backend": "alpha_mini", "color": color, "mode": mode}

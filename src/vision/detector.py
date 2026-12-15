@@ -72,8 +72,9 @@ class ObjectDetector:
         except Exception as exc:
             print(f"[⚠️ YOLO DEVICE] Không thể nạp torch ({exc}); thử chuyển device='cpu'.")
             torch = None
-        # Tự động điều chỉnh thiết bị nếu GPU không sẵn sàng
-        if self.device in ("0", "cuda"):
+        # Tự động điều chỉnh thiết bị nếu GPU không sẵn sàng (bao gồm '0', '1', 'cuda', 'cuda:0', ...)
+        dev_str = str(self.device or "cpu").strip().lower()
+        if dev_str != "cpu":
             if torch is None or not (hasattr(torch, "cuda") and torch.cuda.is_available()):
                 print(f"[ℹ️ YOLO DEVICE] PyTorch không có CUDA khả dụng. Tự động chuyển device='cpu'.")
                 self.device = "cpu"
@@ -85,7 +86,7 @@ class ObjectDetector:
             print(f"[✅ YOLO READY] Mô hình YOLOv8 đã sẵn sàng nhận diện trên [{str(self.device).upper()}].")
         except Exception as e:
             print(f"[❌ YOLO ERROR] Không thể tải mô hình YOLOv8: {e}")
-            if self.device != "cpu":
+            if str(self.device or "cpu").strip().lower() != "cpu":
                 print("[🔄 YOLO FALLBACK] Thử nạp lại mô hình trên CPU...")
                 try:
                     self.device = "cpu"
@@ -119,8 +120,23 @@ class ObjectDetector:
                 conf=self.conf_threshold
             )
         except Exception as e:
-            print(f"[⚠️ YOLO DETECT ERROR] Lỗi trong quá trình inference: {e}")
-            return DetectionResult(summary_text="Lỗi nhận diện hình ảnh.")
+            if str(self.device).lower() != "cpu":
+                print(f"[🔄 YOLO FALLBACK] Lỗi inference trên device='{self.device}' ({e}); thử chuyển sang CPU...")
+                try:
+                    self.device = "cpu"
+                    results = self.model(
+                        frame,
+                        imgsz=self.imgsz,
+                        verbose=False,
+                        device="cpu",
+                        conf=self.conf_threshold
+                    )
+                except Exception as cpu_err:
+                    print(f"[⚠️ YOLO DETECT ERROR] Lỗi trong quá trình inference CPU: {cpu_err}")
+                    return DetectionResult(summary_text="Lỗi nhận diện hình ảnh.")
+            else:
+                print(f"[⚠️ YOLO DETECT ERROR] Lỗi trong quá trình inference: {e}")
+                return DetectionResult(summary_text="Lỗi nhận diện hình ảnh.")
 
         inference_time = round(time.time() - t_start, 4)
         

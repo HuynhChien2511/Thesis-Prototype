@@ -29,6 +29,8 @@ from src.vision.detector import DetectionResult
 class TestDirection2Integration(unittest.TestCase):
 
     def setUp(self):
+        import tempfile
+        self._tmp_dir = tempfile.TemporaryDirectory(prefix="test_dir2_")
         # Khởi tạo Pipeline ở chế độ cô lập hoàn toàn khỏi thiết bị phần cứng, API LLM & ChromaDB trên đĩa
         with patch("src.pipeline.AudioRecorder"), \
              patch("src.pipeline.SpeechToText"), \
@@ -43,10 +45,12 @@ class TestDirection2Integration(unittest.TestCase):
                 tts_enabled=False,
                 vision_enabled=False,
                 ros_enabled=False,
+                session_db_path=Path(self._tmp_dir.name) / "sessions.sqlite3",
             )
 
     def tearDown(self):
         self.pipeline.cleanup()
+        self._tmp_dir.cleanup()
 
     def test_1_ambiguity_detection_and_clarification_flow(self):
         """
@@ -218,7 +222,8 @@ class TestDirection2Integration(unittest.TestCase):
             dummy_last = tmp_path / "last_tts.mp3"
             dummy_wav.write_bytes(b"RIFF" + b"\x00" * 600)
 
-            real_tts = TextToSpeech(engine_mode="hybrid", cb_cooldown_sec=60.0, cb_failure_threshold=1)
+            real_tts = TextToSpeech(engine_mode="hybrid", cb_cooldown_sec=60.0, cb_failure_threshold=1, init_audio=False)
+            real_tts._init_audio = True
             self.pipeline.tts = real_tts
             self.pipeline.tts_enabled = True
 
@@ -256,24 +261,27 @@ class TestDirection2Integration(unittest.TestCase):
                     edge_calls += 1
                     raise ConnectionResetError("Offline Edge")
 
-            with patch.object(self.pipeline.rag.vector_store, "similarity_search_with_relevance_scores", return_value=[(mock_doc, 0.90)]), \
-                 patch.object(tts_mod, "DEFAULT_TTS_AUDIO", dummy_last), \
-                 patch("edge_tts.Communicate", side_effect=OfflineCommunicate), \
-                 patch.object(real_tts.local_engine, "synthesize", return_value=local_res), \
-                 patch.object(real_tts, "play") as mock_play:
-                res1 = self.pipeline.process_text("Lệ phí cấp mới thẻ căn cước bao nhiêu?", speak=True, play_audio=True, track_id=404, streaming_tts=True)
-                first_turn_calls = edge_calls
-                self.assertEqual(first_turn_calls, 2)  # _async_synthesize mặc định max_retries=2
-                self.assertEqual(real_tts.get_circuit_breaker_status()["state"], "OPEN")
-                self.assertIn("miễn phí", res1["answer"])
-                self.assertTrue(res1["found_in_docs"])
-                self.assertEqual(mock_play.call_count, 2)
+            try:
+                with patch.object(self.pipeline.rag.vector_store, "similarity_search_with_relevance_scores", return_value=[(mock_doc, 0.90)]), \
+                     patch.object(tts_mod, "DEFAULT_TTS_AUDIO", dummy_last), \
+                     patch("edge_tts.Communicate", side_effect=OfflineCommunicate), \
+                     patch.object(real_tts.local_engine, "synthesize", return_value=local_res), \
+                     patch.object(real_tts, "play") as mock_play:
+                    res1 = self.pipeline.process_text("Lệ phí cấp mới thẻ căn cước bao nhiêu?", speak=True, play_audio=True, track_id=404, streaming_tts=True)
+                    first_turn_calls = edge_calls
+                    self.assertEqual(first_turn_calls, 2)  # _async_synthesize mặc định max_retries=2
+                    self.assertEqual(real_tts.get_circuit_breaker_status()["state"], "OPEN")
+                    self.assertIn("miễn phí", res1["answer"])
+                    self.assertTrue(res1["found_in_docs"])
+                    self.assertEqual(mock_play.call_count, 2)
 
-                # Lượt 2: mạch đang OPEN -> bỏ qua Edge tức thì (edge_calls không tăng), vẫn stream mượt qua Local TTS
-                res2 = self.pipeline.process_text("Thời hạn trả thẻ căn cước mất mấy ngày?", speak=True, play_audio=True, track_id=404, streaming_tts=True)
-                self.assertEqual(edge_calls, first_turn_calls)
-                self.assertIn("bảy ngày", res2["answer"])
-                self.assertEqual(mock_play.call_count, 4)
+                    # Lượt 2: mạch đang OPEN -> bỏ qua Edge tức thì (edge_calls không tăng), vẫn stream mượt qua Local TTS
+                    res2 = self.pipeline.process_text("Thời hạn trả thẻ căn cước mất mấy ngày?", speak=True, play_audio=True, track_id=404, streaming_tts=True)
+                    self.assertEqual(edge_calls, first_turn_calls)
+                    self.assertIn("bảy ngày", res2["answer"])
+                    self.assertEqual(mock_play.call_count, 4)
+            finally:
+                real_tts.stop()
 
 
 if __name__ == "__main__":

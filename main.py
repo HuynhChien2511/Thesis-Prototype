@@ -6,6 +6,7 @@ Tích hợp trọn gói 4 Sprint:
   - Sprint 3: Khuôn miệng phát thanh (Text Normalizer + Edge-TTS)
   - Sprint 4: Trái tim điều phối (Pipeline toàn trình End-to-End)
 """
+import io
 import sys
 import time
 import argparse
@@ -17,11 +18,13 @@ if str(CURRENT_DIR) not in sys.path:
     sys.path.append(str(CURRENT_DIR))
 
 # Đảm bảo in tiếng Việt chuẩn trên terminal Windows
-if sys.stdout.encoding != 'utf-8':
+if getattr(sys.stdout, "encoding", None) != "utf-8":
     try:
-        sys.stdout.reconfigure(encoding='utf-8')
-        sys.stderr.reconfigure(encoding='utf-8')
-    except AttributeError:
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8")
+        if hasattr(sys.stderr, "reconfigure"):
+            sys.stderr.reconfigure(encoding="utf-8")
+    except (AttributeError, ValueError, io.UnsupportedOperation, OSError):
         pass
 
 from src.config import (
@@ -207,6 +210,7 @@ def main():
                     run_receptionist_mode(pipeline)
                 elif choice == "6":
                     pipeline.cleanup()
+                    pipeline = None
                     time.sleep(0.25)
                     from dev_mode import run_dev_dashboard
                     run_dev_dashboard(
@@ -223,11 +227,14 @@ def main():
                     print("[!] Lựa chọn không hợp lệ. Vui lòng nhập từ 0 đến 6.")
             except Exception as exc:
                 print(f"[❌ LỖI THỰC THI CHẾ ĐỘ]: {exc}")
+                if pipeline is None:
+                    break
 
     except (KeyboardInterrupt, EOFError):
         print("\n[+] Đóng ứng dụng an toàn.")
     finally:
-        pipeline.cleanup()
+        if pipeline is not None:
+            pipeline.cleanup()
 
 
 if __name__ == "__main__":

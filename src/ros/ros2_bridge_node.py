@@ -72,7 +72,7 @@ if HAS_ROS2:
             spawn_x: float = 0.0,
             spawn_y: float = 0.0,
             spawn_yaw: float = 0.0,
-            auto_init_pose: bool = True,
+            auto_init_pose: bool = False,
         ):
             super().__init__("ai_voice_ipc_bridge")
             self.bridge_host = bridge_host
@@ -93,7 +93,11 @@ if HAS_ROS2:
             self._cmd_vel_pub = None
             self._active_msg_type: str = ""
             self._estop_lock_state: bool = False
-            self._estop_lock_pub = self.create_publisher(Bool, "/estop_lock", 10)
+            self._estop_lock_pub = self.create_publisher(
+            Bool,
+            "/estop_lock",
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
+        )
             self._init_cmd_vel_publisher()
             self._publish_estop_lock(False, force=True)
 
@@ -122,6 +126,12 @@ if HAS_ROS2:
             self._last_battery_sent: float = 0.0
             self._last_nav_fb_sent: float = 0.0
             self._last_status_sent: float = 0.0
+            self._last_dds_probe: float = 0.0
+            self._ws_loop: Optional[asyncio.AbstractEventLoop] = None
+            self._tx_event: Optional[asyncio.Event] = None
+            self._ws_connected: bool = False
+            self._ws_was_connected: bool = False
+            self._last_ws_rx_wall: float = 0.0
             self._last_reported_nav2: Optional[bool] = None
             self._amcl_localized: bool = False
             self._init_pose_attempts: int = 0
@@ -235,7 +245,14 @@ if HAS_ROS2:
                 f"(twist_mux={'ON' if self.cmd_vel_topic == '/cmd_vel_bridge' else 'OFF'})"
             )
 
-        def _maybe_switch_cmd_vel_type(self) -> None:
+        def _maybe_switch_cmd_vel_type(self, force: bool = False) -> None:
+            now_wall = time.monotonic()
+            if not force:
+                if self._estop_hold_until > now_wall or self._nav_cancel_in_progress:
+                    return
+                if (now_wall - getattr(self, "_last_dds_probe", 0.0)) < 1.0:
+                    return
+            self._last_dds_probe = now_wall
             target_topic = self._resolve_target_cmd_vel_topic()
             topic_changed = target_topic != self.cmd_vel_topic
             type_changed = False
@@ -250,7 +267,7 @@ if HAS_ROS2:
                 self._init_cmd_vel_publisher()
 
         def _publish_velocity(self, linear_x: float, angular_z: float) -> None:
-            self._maybe_switch_cmd_vel_type()
+            self._maybe_switch_cmd_vel_type(force=False)
             if self._active_msg_type == "twist_stamped":
                 msg = TwistStamped()
                 msg.header.stamp = self.get_clock().now().to_msg()
@@ -274,6 +291,13 @@ if HAS_ROS2:
                     self._tx_queue.put_nowait(payload)
                 except queue.Empty:
                     pass
+            ws_loop = getattr(self, "_ws_loop", None)
+            tx_ev = getattr(self, "_tx_event", None)
+            if ws_loop is not None and tx_ev is not None and not ws_loop.is_closed():
+                try:
+                    ws_loop.call_soon_threadsafe(tx_ev.set)
+                except RuntimeError:
+                    pass
 
         # =====================================================================
         # ROS 2 Topic Callbacks -> Đẩy Telemetry về Windows
@@ -281,12 +305,20 @@ if HAS_ROS2:
         def _on_odom(self, msg: Odometry) -> None:
             now = time.monotonic()
             sim_ts = float(msg.header.stamp.sec) + float(msg.header.stamp.nanosec) * 1e-9
-            self._latest_sim_time = sim_ts
-            self._latest_sim_wall = now
             px = float(msg.pose.pose.position.x)
             py = float(msg.pose.pose.position.y)
             vx = float(msg.twist.twist.linear.x)
             wz = float(msg.twist.twist.angular.z)
+            if not (
+                math.isfinite(sim_ts)
+                and math.isfinite(px)
+                and math.isfinite(py)
+                and math.isfinite(vx)
+                and math.isfinite(wz)
+            ):
+                return
+            self._latest_sim_time = sim_ts
+            self._latest_sim_wall = now
             self._latest_pose = (px, py)
             self._latest_twist = (vx, wz)
 
@@ -316,37 +348,51 @@ if HAS_ROS2:
                 return
             self._last_battery_sent = now
             pct = float(msg.percentage)
+            volt = float(msg.voltage)
+            if not (math.isfinite(pct) and math.isfinite(volt)):
+                return
             if pct > 1.0:
                 pct = pct / 100.0
             self._enqueue_tx(
                 "battery_state",
-                {"percentage": pct, "voltage": float(msg.voltage)},
+                {"percentage": pct, "voltage": volt},
             )
 
         def _on_map(self, msg: OccupancyGrid) -> None:
+            res = float(msg.info.resolution)
+            ox = float(msg.info.origin.position.x)
+            oy = float(msg.info.origin.position.y)
+            if not (math.isfinite(res) and res > 0.0 and math.isfinite(ox) and math.isfinite(oy)):
+                return
             self._enqueue_tx(
                 "map_meta",
                 {
-                    "resolution": float(msg.info.resolution),
+                    "resolution": res,
                     "width": int(msg.info.width),
                     "height": int(msg.info.height),
                     "origin": {
-                        "x": float(msg.info.origin.position.x),
-                        "y": float(msg.info.origin.position.y),
+                        "x": ox,
+                        "y": oy,
                     },
                 },
             )
 
         def _on_amcl_pose(self, msg: PoseWithCovarianceStamped) -> None:
-            if not self._amcl_localized:
+            ax = float(msg.pose.pose.position.x)
+            ay = float(msg.pose.pose.position.y)
+            if not (math.isfinite(ax) and math.isfinite(ay)):
+                return
+            with self._state_lock:
+                first_localized = not self._amcl_localized
                 self._amcl_localized = True
+            if first_localized:
                 self.get_logger().info("[AMCL] Robot đã định vị thành công trên bản đồ (/amcl_pose).")
                 self._push_bridge_status()
             self._enqueue_tx(
                 "amcl_pose",
                 {
-                    "x": round(float(msg.pose.pose.position.x), 4),
-                    "y": round(float(msg.pose.pose.position.y), 4),
+                    "x": round(ax, 4),
+                    "y": round(ay, 4),
                 },
             )
 
@@ -369,14 +415,16 @@ if HAS_ROS2:
             self._init_pose_pub.publish(msg)
 
         def _push_bridge_status(self) -> None:
-            nav2_ready = self._nav_client.server_is_ready()
-            self._last_reported_nav2 = nav2_ready
-            self._last_status_sent = time.monotonic()
+            with self._state_lock:
+                nav2_ready = self._nav_client.server_is_ready()
+                amcl_ok = self._amcl_localized
+                self._last_reported_nav2 = nav2_ready
+                self._last_status_sent = time.monotonic()
             self._enqueue_tx(
                 "bridge_status",
                 {
                     "nav2_ready": nav2_ready,
-                    "amcl_localized": self._amcl_localized,
+                    "amcl_localized": amcl_ok,
                     "cmd_vel_type": self._active_msg_type,
                     "cmd_vel_topic": self.cmd_vel_topic,
                     "twist_mux_active": self.cmd_vel_topic == "/cmd_vel_bridge",
@@ -398,12 +446,15 @@ if HAS_ROS2:
             return True
 
         def _tick_nav2_and_localization(self) -> None:
-            self._maybe_switch_cmd_vel_type()
-            nav2_ready = self._nav_client.server_is_ready()
+            self._maybe_switch_cmd_vel_type(force=not self._is_estop_holding())
+            with self._state_lock:
+                nav2_ready = self._nav_client.server_is_ready()
+                prev_nav2 = self._last_reported_nav2
+                last_sent = self._last_status_sent
             now = time.monotonic()
 
-            if nav2_ready != self._last_reported_nav2 or (now - self._last_status_sent) >= 4.0:
-                if nav2_ready and self._last_reported_nav2 is False:
+            if nav2_ready != prev_nav2 or (now - last_sent) >= 4.0:
+                if nav2_ready and prev_nav2 is False:
                     self.get_logger().info("[NAV2 READY] Action Server /navigate_to_pose đã sẵn sàng điều hướng!")
                 self._push_bridge_status()
 
@@ -478,23 +529,26 @@ if HAS_ROS2:
                     (self._latest_sim_time + 0.35) if self._latest_sim_time is not None else 0.0
                 )
                 self._estop_hard_ceiling = now_wall + 4.5
+                for _ in range(3):
+                    self._publish_velocity(0.0, 0.0)
                 self._publish_estop_lock(True, force=True)
 
-                if self._nav_goal_in_flight:
-                    self._pending_nav_goal_cancel = True
-                    self._nav_cancel_in_progress = True
+                with self._state_lock:
+                    if self._nav_goal_in_flight:
+                        self._pending_nav_goal_cancel = True
+                        self._nav_cancel_in_progress = True
 
-                if self._current_goal_handle is not None:
-                    self._nav_cancel_in_progress = True
+                    goal_handle = self._current_goal_handle
+                    if goal_handle is not None:
+                        self._nav_cancel_in_progress = True
+                        self._current_goal_handle = None
+                        self._active_goal_seq = None
+                if goal_handle is not None:
                     try:
-                        cancel_fut = self._current_goal_handle.cancel_goal_async()
+                        cancel_fut = goal_handle.cancel_goal_async()
                         cancel_fut.add_done_callback(self._on_cancel_goal_done)
                     except Exception:
                         self._nav_cancel_in_progress = False
-                    self._current_goal_handle = None
-                    self._active_goal_seq = None
-                for _ in range(3):
-                    self._publish_velocity(0.0, 0.0)
                 px, py = self._latest_pose
                 pre_v, pre_w = self._latest_twist
                 self.get_logger().warning(f"[EMERGENCY STOP] Đã phanh dừng robot khẩn cấp (0.0 m/s) | Pose=({px:.2f}, {py:.2f})!")
@@ -519,9 +573,28 @@ if HAS_ROS2:
                 if not (math.isfinite(lin_x) and math.isfinite(ang_z) and math.isfinite(duration)):
                     raise ValueError("Giá trị vận tốc hoặc thời gian không hữu hạn (NaN/Inf)")
 
+                has_motion = (abs(lin_x) > 1e-4 or abs(ang_z) > 1e-4)
+                if has_motion and duration <= 0.0:
+                    # Không chấp nhận phát vận tốc khác 0 vô thời hạn
+                    lin_x = 0.0
+                    ang_z = 0.0
+                    has_motion = False
+
+                if has_motion:
+                    with self._state_lock:
+                        if self._nav_goal_in_flight:
+                            self._pending_nav_goal_cancel = True
+                        if self._current_goal_handle is not None:
+                            try:
+                                self._current_goal_handle.cancel_goal_async()
+                            except Exception:
+                                pass
+                            self._current_goal_handle = None
+                            self._active_goal_seq = None
+
                 self._publish_velocity(lin_x, ang_z)
                 now_wall = time.monotonic()
-                if duration > 0.0 and (abs(lin_x) > 1e-4 or abs(ang_z) > 1e-4):
+                if duration > 0.0 and has_motion:
                     self._active_vel = (lin_x, ang_z)
                     if self._latest_sim_time is not None and (now_wall - self._latest_sim_wall) < 1.0:
                         self._vel_use_sim = True
@@ -582,12 +655,40 @@ if HAS_ROS2:
 
         def _tick_velocity_watchdog(self) -> None:
             now_wall = time.monotonic()
+            comms_lost = (
+                getattr(self, "_ws_was_connected", False)
+                and (
+                    not getattr(self, "_ws_connected", False)
+                    or (now_wall - getattr(self, "_last_ws_rx_wall", now_wall)) > 12.0
+                )
+            )
             if self._active_vel is None:
+                if comms_lost:
+                    with self._state_lock:
+                        goal_handle = self._current_goal_handle
+                        goal_inflight = self._nav_goal_in_flight
+                        if goal_inflight:
+                            self._pending_nav_goal_cancel = True
+                        if goal_handle is not None:
+                            self._current_goal_handle = None
+                            self._active_goal_seq = None
+                    if goal_handle is not None or goal_inflight:
+                        if goal_handle is not None:
+                            try:
+                                goal_handle.cancel_goal_async()
+                            except Exception:
+                                pass
+                        self._publish_velocity(0.0, 0.0)
+                        self._publish_estop_lock(True, force=True)
+                        self.get_logger().warning(
+                            "[NAV2] Mất tín hiệu Bridge Watchdog -> Đã hủy mục tiêu Nav2 và phanh an toàn!"
+                        )
                 if self._is_estop_holding():
                     self._publish_velocity(0.0, 0.0)
                 return
             expired = (
-                now_wall >= self._vel_wall_ceiling
+                comms_lost
+                or now_wall >= self._vel_wall_ceiling
                 or (self._vel_use_sim and (self._latest_sim_time or 0.0) >= self._vel_deadline)
                 or ((not self._vel_use_sim) and now_wall >= self._vel_deadline)
             )
@@ -597,8 +698,9 @@ if HAS_ROS2:
                 self._vel_wall_ceiling = 0.0
                 self._publish_velocity(0.0, 0.0)
                 px, py = self._latest_pose
-                self.get_logger().info(
-                    f"[CMD_VEL] Hết thời gian di chuyển -> Tự động dừng an toàn (0.0) | Pose=({px:.2f}, {py:.2f})"
+                reason = "Mất tín hiệu Bridge Watchdog" if comms_lost else "Hết thời gian di chuyển"
+                self.get_logger().warning(
+                    f"[CMD_VEL] {reason} -> Tự động dừng an toàn (0.0) | Pose=({px:.2f}, {py:.2f})"
                 )
             else:
                 lin_x, ang_z = self._active_vel
@@ -631,13 +733,15 @@ if HAS_ROS2:
                 return
 
             # Hủy mục tiêu cũ nếu đang chạy để tránh xung đột handle khi đổi đích liên tiếp
-            if self._current_goal_handle is not None:
-                try:
-                    self._current_goal_handle.cancel_goal_async()
-                except Exception:
-                    pass
+            with self._state_lock:
+                prev_goal_handle = self._current_goal_handle
                 self._current_goal_handle = None
                 self._active_goal_seq = None
+            if prev_goal_handle is not None:
+                try:
+                    prev_goal_handle.cancel_goal_async()
+                except Exception:
+                    pass
 
             # Nếu Nav2 đã lên nhưng AMCL chưa kịp định vị (và robot đang gần gốc), gửi /initialpose trước khi chạy
             if self._should_auto_init_pose(wait_boot=False):
@@ -647,19 +751,38 @@ if HAS_ROS2:
             pose_data = cmd.get("pose", {})
             pos = pose_data.get("pose", {}).get("position", {})
             ori = pose_data.get("pose", {}).get("orientation", {})
+            try:
+                px = float(pos.get("x", 0.0))
+                py = float(pos.get("y", 0.0))
+                pz = float(pos.get("z", 0.0))
+                qx = float(ori.get("x", 0.0))
+                qy = float(ori.get("y", 0.0))
+                qz = float(ori.get("z", 0.0))
+                qw = float(ori.get("w", 1.0))
+            except (TypeError, ValueError):
+                px = float("nan")
+                py = pz = qx = qy = qz = qw = px
+            if not all(math.isfinite(v) for v in (px, py, pz, qx, qy, qz, qw)):
+                self.get_logger().warning(f"[NAV2] Tọa độ mục tiêu '{target_name}' không hợp lệ (NaN/Inf).")
+                self._emit_nav_event(
+                    "nav_result",
+                    {"state": "error", "target_name": target_name, "message": "Invalid non-finite pose"},
+                    request_id=request_id,
+                )
+                return
 
             goal_msg = NavigateToPose.Goal()
             goal_msg.pose.header.frame_id = pose_data.get("header", {}).get("frame_id", "map")
             # stamp=0 tránh lỗi TF future extrapolation giữa wall clock & Gazebo sim_time
             goal_msg.pose.header.stamp.sec = 0
             goal_msg.pose.header.stamp.nanosec = 0
-            goal_msg.pose.pose.position.x = float(pos.get("x", 0.0))
-            goal_msg.pose.pose.position.y = float(pos.get("y", 0.0))
-            goal_msg.pose.pose.position.z = float(pos.get("z", 0.0))
-            goal_msg.pose.pose.orientation.x = float(ori.get("x", 0.0))
-            goal_msg.pose.pose.orientation.y = float(ori.get("y", 0.0))
-            goal_msg.pose.pose.orientation.z = float(ori.get("z", 0.0))
-            goal_msg.pose.pose.orientation.w = float(ori.get("w", 1.0))
+            goal_msg.pose.pose.position.x = px
+            goal_msg.pose.pose.position.y = py
+            goal_msg.pose.pose.position.z = pz
+            goal_msg.pose.pose.orientation.x = qx
+            goal_msg.pose.pose.orientation.y = qy
+            goal_msg.pose.pose.orientation.z = qz
+            goal_msg.pose.pose.orientation.w = qw
 
             with self._state_lock:
                 self._goal_seq += 1
@@ -709,6 +832,8 @@ if HAS_ROS2:
             try:
                 goal_handle = future.result()
             except Exception as exc:
+                if is_superseded:
+                    return
                 self._nav_cancel_in_progress = False
                 self.get_logger().warning(f"[NAV2] Lỗi phản hồi goal '{target_name}': {exc}")
                 self._emit_nav_event(
@@ -719,6 +844,8 @@ if HAS_ROS2:
                 return
 
             if not goal_handle or not goal_handle.accepted:
+                if is_superseded:
+                    return
                 self._nav_cancel_in_progress = False
                 self.get_logger().warning(f"[NAV2] Mục tiêu '{target_name}' bị Nav2 từ chối.")
                 self._emit_nav_event(
@@ -728,9 +855,11 @@ if HAS_ROS2:
                 )
                 return
 
-            if is_superseded or self._pending_nav_goal_cancel:
-                if goal_seq is None or goal_seq == self._inflight_goal_seq:
+            with self._state_lock:
+                should_cancel = is_superseded or self._pending_nav_goal_cancel
+                if should_cancel and (goal_seq is None or goal_seq == self._inflight_goal_seq):
                     self._pending_nav_goal_cancel = False
+            if should_cancel:
                 reason = "có mục tiêu mới thay thế" if is_superseded else "nhận E-Stop trước đó"
                 self.get_logger().warning(f"[NAV2] Hủy mục tiêu '{target_name}' ngay sau handshake do {reason}.")
                 try:
@@ -771,8 +900,12 @@ if HAS_ROS2:
                 return
             self._last_nav_fb_sent = now
             fb = feedback_msg.feedback
-            dist = round(float(fb.distance_remaining), 2)
-            eta = int(fb.estimated_time_remaining.sec)
+            dist_raw = float(fb.distance_remaining)
+            eta_raw = float(fb.estimated_time_remaining.sec)
+            if not (math.isfinite(dist_raw) and math.isfinite(eta_raw)):
+                return
+            dist = round(dist_raw, 2)
+            eta = int(eta_raw)
             self.get_logger().info(f"[NAV2] Đang tới '{target_name}': còn {dist:.2f}m (~{eta}s)")
             self._emit_nav_event(
                 "nav_feedback",
@@ -795,8 +928,11 @@ if HAS_ROS2:
             with self._state_lock:
                 is_current = (
                     goal_seq is None
-                    or self._active_goal_seq is None
-                    or goal_seq == self._active_goal_seq
+                    or (
+                        goal_seq == self._active_goal_seq
+                        if self._active_goal_seq is not None
+                        else (self._inflight_goal_seq is None or goal_seq >= self._inflight_goal_seq)
+                    )
                 )
                 if is_current:
                     self._current_goal_handle = None
@@ -872,33 +1008,49 @@ if HAS_ROS2:
                     await asyncio.sleep(2.0)
 
         async def _handle_ws_session(self, client: StdlibWebSocketClient) -> None:
+            self._ws_loop = asyncio.get_running_loop()
+            self._tx_event = asyncio.Event()
+            self._ws_connected = True
+            self._ws_was_connected = True
+            self._last_ws_rx_wall = time.monotonic()
+
             async def _sender() -> None:
                 last_ping = time.monotonic()
                 while not self._stop_event.is_set() and not client.closed:
-                    sent = False
+                    self._tx_event.clear()
                     while not self._tx_queue.empty():
                         try:
                             payload = self._tx_queue.get_nowait()
                         except queue.Empty:
                             break
                         await client.send_json(payload)
-                        sent = True
 
                     if (time.monotonic() - last_ping) >= 5.0:
                         await client.send_json({"event": "ping", "timestamp": time.time()})
                         last_ping = time.monotonic()
 
-                    if not sent:
-                        await asyncio.sleep(0.02)
+                    if self._tx_queue.empty():
+                        try:
+                            await asyncio.wait_for(self._tx_event.wait(), timeout=0.5)
+                        except asyncio.TimeoutError:
+                            pass
 
             async def _receiver() -> None:
                 while not self._stop_event.is_set() and not client.closed:
-                    raw = await client.recv_text()
+                    try:
+                        raw = await client.recv_text(timeout=15.0)
+                    except asyncio.TimeoutError:
+                        if (time.monotonic() - self._last_ws_rx_wall) >= 20.0:
+                            break
+                        continue
                     if raw is None:
                         break
+                    self._last_ws_rx_wall = time.monotonic()
                     try:
                         msg = json.loads(raw)
                     except json.JSONDecodeError:
+                        continue
+                    if not isinstance(msg, dict):
                         continue
                     if msg.get("event") in ("connected", "pong"):
                         continue
@@ -906,25 +1058,33 @@ if HAS_ROS2:
 
             sender_task = asyncio.create_task(_sender())
             receiver_task = asyncio.create_task(_receiver())
-            done, pending = await asyncio.wait(
-                [sender_task, receiver_task],
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-            for task in pending:
-                task.cancel()
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    pass
+            try:
+                done, pending = await asyncio.wait(
+                    [sender_task, receiver_task],
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for task in pending:
+                    task.cancel()
+                    try:
+                        await task
+                    except asyncio.CancelledError:
+                        pass
+            finally:
+                self._ws_connected = False
+                self._tx_event = None
+                self._ws_loop = None
 
         def shutdown(self) -> None:
             self._stop_event.set()
-            if self._current_goal_handle is not None:
+            with self._state_lock:
+                goal_handle = self._current_goal_handle
+                self._current_goal_handle = None
+                self._active_goal_seq = None
+            if goal_handle is not None:
                 try:
-                    self._current_goal_handle.cancel_goal_async()
+                    goal_handle.cancel_goal_async()
                 except Exception:
                     pass
-                self._current_goal_handle = None
             try:
                 self._publish_velocity(0.0, 0.0)
             except Exception:
@@ -960,8 +1120,15 @@ def main() -> None:
     parser.add_argument("--spawn-x", type=float, default=0.0, help="Tọa độ X xuất phát AMCL (mặc định 0.0 cho SLAM map)")
     parser.add_argument("--spawn-y", type=float, default=0.0, help="Tọa độ Y xuất phát AMCL (mặc định 0.0 cho SLAM map)")
     parser.add_argument("--spawn-yaw", type=float, default=0.0, help="Góc Yaw xuất phát AMCL (radian)")
-    parser.add_argument("--no-auto-init-pose", action="store_true", help="Tắt tự động gửi /initialpose cho AMCL")
+    parser.add_argument(
+        "--auto-init-pose",
+        action="store_true",
+        help="Bật tự động gửi /initialpose ban đầu cho AMCL (dùng cho mô phỏng Gazebo)",
+    )
+    parser.add_argument("--no-auto-init-pose", action="store_true", help="Tắt tự động gửi /initialpose cho AMCL (mặc định)")
     args = parser.parse_args()
+
+    use_auto_init = bool(args.auto_init_pose and not args.no_auto_init_pose)
 
     rclpy.init()
     node: Optional[AIVoiceIPCBridgeNode] = None
@@ -974,7 +1141,7 @@ def main() -> None:
             spawn_x=args.spawn_x,
             spawn_y=args.spawn_y,
             spawn_yaw=args.spawn_yaw,
-            auto_init_pose=not args.no_auto_init_pose,
+            auto_init_pose=use_auto_init,
         )
         rclpy.spin(node)
     except _SHUTDOWN_EXCEPTIONS:

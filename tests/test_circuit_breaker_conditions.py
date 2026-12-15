@@ -8,6 +8,7 @@ Thử nghiệm và đo lường hệ thống tổng hợp giọng nói dưới 3
 """
 import os
 import sys
+import tempfile
 import time
 import asyncio
 import unittest
@@ -27,17 +28,27 @@ class TestCircuitBreakerConditions(unittest.TestCase):
     """Bộ kiểm nghiệm và đo lường 3 điều kiện mạng của Circuit Breaker."""
 
     def setUp(self):
+        self._tmp_dir = tempfile.TemporaryDirectory(prefix="test_cb_")
+        self.tmp_root = Path(self._tmp_dir.name)
+        self.dummy_mp3 = self.tmp_root / "test_cb_output.mp3"
+        self.dummy_last_mp3 = self.tmp_root / "test_cb_last.mp3"
+        self.dummy_fallback_wav = self.tmp_root / "offline_fallback_chime.wav"
+
+        import src.audio.local_tts as local_tts_mod
+        import src.audio.tts as tts_mod
+        self._patches = [
+            patch.object(local_tts_mod, "DATA_DIR", self.tmp_root),
+            patch.object(tts_mod, "DATA_DIR", self.tmp_root),
+            patch.object(tts_mod, "DEFAULT_TTS_AUDIO", self.dummy_last_mp3),
+        ]
+        for p in self._patches:
+            p.start()
         self.tts = TextToSpeech(engine_mode="edge")
-        self.dummy_mp3 = PROTOTYPE_DIR / "tests" / "test_cb_output.mp3"
-        self.dummy_last_mp3 = PROTOTYPE_DIR / "tests" / "test_cb_last.mp3"
 
     def tearDown(self):
-        for p in (self.dummy_mp3, self.dummy_last_mp3):
-            if p.exists():
-                try:
-                    p.unlink()
-                except Exception:
-                    pass
+        for p in reversed(self._patches):
+            p.stop()
+        self._tmp_dir.cleanup()
 
     def test_condition_1_normal_network(self):
         """
@@ -210,7 +221,7 @@ class TestCircuitBreakerConditions(unittest.TestCase):
         5. Kiểm tra Circuit Breaker CÓ TRÍ NHỚ (CLOSED -> OPEN -> HALF_OPEN -> CLOSED):
         Mock ở biên mạng edge_tts.Communicate và đồng hồ time.monotonic (không dùng sleep flaky).
         """
-        dummy_wav = PROTOTYPE_DIR / "tests" / "test_cb_local_fallback.wav"
+        dummy_wav = self.tmp_root / "test_cb_local_fallback.wav"
         dummy_wav.write_bytes(b"RIFF" + b"\x00" * 600)
         try:
             fake_clock = [1000.0]
@@ -280,9 +291,9 @@ class TestCircuitBreakerConditions(unittest.TestCase):
         - Ghi rõ tên lớp 'TimeoutError' khi str(e) == "".
         - latency_sec phản ánh thời gian chờ + backoff thực tế, và giữ nguyên local_synth_sec.
         """
-        dummy_wav = PROTOTYPE_DIR / "tests" / "test_cb_timeout_fallback.wav"
-        dummy_wav.write_bytes(b"RIFF" + b"\x00" * 600)
-        try:
+        with tempfile.TemporaryDirectory(prefix="test_cb_to_") as tmp_to:
+            dummy_wav = Path(tmp_to) / "test_cb_timeout_fallback.wav"
+            dummy_wav.write_bytes(b"RIFF" + b"\x00" * 600)
             hybrid_tts = TextToSpeech(engine_mode="hybrid", cb_cooldown_sec=30.0, cb_failure_threshold=1)
 
             class EmptyTimeoutCommunicate:
@@ -299,15 +310,18 @@ class TestCircuitBreakerConditions(unittest.TestCase):
                 "engine": "piper_onnx",
             }
 
-            with patch("src.audio.tts.DEFAULT_TTS_AUDIO", self.dummy_last_mp3), \
-                 patch("edge_tts.Communicate", side_effect=EmptyTimeoutCommunicate), \
-                 patch.object(hybrid_tts.local_engine, "synthesize", return_value=local_res), \
-                 patch.object(hybrid_tts, "play"):
-                res = hybrid_tts.synthesize(
-                    "Dạ, chúng ta đã đến Bàn Hướng dẫn rồi ạ.",
-                    output_path=self.dummy_mp3,
-                    fallback_on_error=True,
-                )
+            try:
+                with patch("src.audio.tts.DEFAULT_TTS_AUDIO", self.dummy_last_mp3), \
+                     patch("edge_tts.Communicate", side_effect=EmptyTimeoutCommunicate), \
+                     patch.object(hybrid_tts.local_engine, "synthesize", return_value=local_res), \
+                     patch.object(hybrid_tts, "play"):
+                    res = hybrid_tts.synthesize(
+                        "Dạ, chúng ta đã đến Bàn Hướng dẫn rồi ạ.",
+                        output_path=self.dummy_mp3,
+                        fallback_on_error=True,
+                    )
+            finally:
+                hybrid_tts.stop()
             cb = hybrid_tts.get_circuit_breaker_status()
             self.assertEqual(cb["state"], "OPEN")
             self.assertEqual(cb["last_error"], "TimeoutError")
@@ -315,9 +329,6 @@ class TestCircuitBreakerConditions(unittest.TestCase):
             self.assertEqual(res["local_synth_sec"], 0.04)
             # Tối thiểu phải chờ 0.3s backoff giữa 2 lần thử trong _async_synthesize
             self.assertGreaterEqual(res["latency_sec"], 0.25)
-        finally:
-            if dummy_wav.exists():
-                dummy_wav.unlink()
 
 
 def generate_circuit_breaker_report():

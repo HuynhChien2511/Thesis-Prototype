@@ -16,6 +16,7 @@ Cách chạy (khi Terminal 1 Gazebo + Terminal 2 Nav2 + Terminal 3 ros2_bridge_n
 """
 import argparse
 import dataclasses
+import io
 import math
 import sys
 import threading
@@ -31,9 +32,11 @@ if str(PROTOTYPE_DIR) not in sys.path:
 
 if sys.stdout.encoding != "utf-8":
     try:
-        sys.stdout.reconfigure(encoding="utf-8")
-        sys.stderr.reconfigure(encoding="utf-8")
-    except AttributeError:
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8")
+        if hasattr(sys.stderr, "reconfigure"):
+            sys.stderr.reconfigure(encoding="utf-8")
+    except (AttributeError, ValueError, io.UnsupportedOperation, OSError):
         pass
 
 from benchmark_week5_report import (

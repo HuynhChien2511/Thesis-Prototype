@@ -4,6 +4,8 @@ Module Text-to-Speech (TTS) tổng hợp và phát giọng nói tiếng Việt (
 - Tự động chuẩn hóa văn bản, tẩy Markdown và giải mã từ viết tắt
 - Phát âm thanh trực tiếp qua loa laptop bằng Pygame Mixer
 """
+import io
+import itertools
 import os
 import re
 import sys
@@ -51,13 +53,20 @@ _NON_SPLIT_CLAUSE_TAIL_RE = re.compile(
 )
 
 
+_EDGE_IMPORT_LOCK = threading.Lock()
+
+
 def _get_edge_tts():
-    """Lazy-import edge_tts để tiết kiệm ~650ms khởi động khi chạy thuần Local TTS."""
+    """Lazy-import edge_tts an toàn luồng để tránh race với EdgeTTSLazyImport."""
     mod = sys.modules.get("edge_tts")
-    if mod is None:
-        import edge_tts as _edge_tts
-        mod = _edge_tts
-    return mod
+    if mod is not None and hasattr(mod, "Communicate"):
+        return mod
+    with _EDGE_IMPORT_LOCK:
+        mod = sys.modules.get("edge_tts")
+        if mod is None or not hasattr(mod, "Communicate"):
+            import edge_tts as _edge_tts
+            mod = _edge_tts
+        return mod
 
 _SOCKETPAIR_AVAILABLE: Optional[bool] = None
 _SOCKETPAIR_PROBE_LOCK = threading.Lock()
@@ -95,6 +104,9 @@ class _SocketlessEventLoop(asyncio.BaseEventLoop):
 
     def _process_events(self, event_list) -> None:
         pass
+
+    async def create_connection(self, *args, **kwargs):
+        raise OSError("TCP sockets disabled in socketless event loop")
 
     def close(self) -> None:
         if self.is_running():
@@ -140,12 +152,14 @@ def _can_use_socketpair() -> bool:
                         pass
         return _SOCKETPAIR_AVAILABLE
 
-# Đảm bảo UTF-8 console trên Windows
-if sys.stdout.encoding != 'utf-8':
+# Đảm bảo UTF-8 console trên Windows (an toàn khi chạy headless)
+if getattr(sys.stdout, "encoding", None) != "utf-8":
     try:
-        sys.stdout.reconfigure(encoding='utf-8')
-        sys.stderr.reconfigure(encoding='utf-8')
-    except AttributeError:
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8")
+        if hasattr(sys.stderr, "reconfigure"):
+            sys.stderr.reconfigure(encoding="utf-8")
+    except (AttributeError, ValueError, io.UnsupportedOperation, OSError):
         pass
 
 
@@ -330,6 +344,7 @@ class TextToSpeech:
         self._cb_consecutive_failures: int = 0
         self._cb_open_until: float = 0.0
         self._cb_last_error: Optional[str] = None
+        self._cb_half_open_inflight: bool = False
         self._cb_failure_threshold: int = max(1, int(cb_failure_threshold))
         default_cd = float(os.getenv("TTS_CB_COOLDOWN_SEC", "180.0"))
         self._cb_cooldown_sec: float = max(
@@ -338,6 +353,10 @@ class TextToSpeech:
         self._streaming_stop_event: Optional[threading.Event] = None
         self._interrupted_event = threading.Event()
         self._is_playing_event = threading.Event()
+        self._speak_session_lock = threading.Lock()
+        self._mixer_is_dummy: bool = (os.environ.get("SDL_AUDIODRIVER", "").lower() == "dummy")
+        self._real_mixer_retried: bool = False
+        self._mp3_seq = itertools.count(1)
         self.fallback_audio_path: Optional[Path] = None
         try:
             self.fallback_audio_path = generate_offline_chime()
@@ -383,6 +402,7 @@ class TextToSpeech:
             self._cb_consecutive_failures = 0
             self._cb_open_until = 0.0
             self._cb_last_error = None
+            self._cb_half_open_inflight = False
 
     @staticmethod
     def _now_monotonic() -> float:
@@ -397,7 +417,12 @@ class TextToSpeech:
                 if now < self._cb_open_until:
                     return False, "OPEN"
                 self._cb_state = "HALF_OPEN"
+                self._cb_half_open_inflight = True
                 return True, "HALF_OPEN"
+            if self._cb_state == "HALF_OPEN":
+                if self._cb_half_open_inflight:
+                    return False, "HALF_OPEN_BUSY"
+                self._cb_half_open_inflight = True
             return True, self._cb_state
 
     @staticmethod
@@ -413,6 +438,7 @@ class TextToSpeech:
             self._cb_consecutive_failures = 0
             self._cb_open_until = 0.0
             self._cb_last_error = None
+            self._cb_half_open_inflight = False
         if was_degraded:
             print("[✅ CIRCUIT BREAKER CLOSED] Edge-TTS đã phục hồi kết nối bình thường.")
 
@@ -422,6 +448,7 @@ class TextToSpeech:
         with self._cb_lock:
             self._cb_last_error = err_msg
             self._cb_consecutive_failures += 1
+            self._cb_half_open_inflight = False
             if self._cb_cooldown_sec > 0.0 and (
                 self._cb_state == "HALF_OPEN"
                 or self._cb_consecutive_failures >= self._cb_failure_threshold
@@ -447,34 +474,67 @@ class TextToSpeech:
             return None
 
     def _init_mixer(self) -> bool:
-        """Khởi tạo bộ phát âm thanh pygame mixer (lazy) với tần số 24kHz; fallback sang dummy nếu thiếu phần cứng."""
+        """Khởi tạo bộ phát âm thanh pygame mixer (lazy) với tần số 24kHz; tự thử lại loa thật nếu trước đó fallback dummy."""
         if not self._init_audio:
             return False
         with self._mixer_lock:
             if pygame.mixer.get_init():
-                return True
-            try:
-                pygame.mixer.init(frequency=24000)
-                return bool(pygame.mixer.get_init())
-            except Exception as e:
-                print(f"[!] Lỗi khởi tạo pygame mixer: {e}")
+                if not self._mixer_is_dummy:
+                    return True
+                # Nếu trước đó rơi sang dummy ngoài ý muốn, thử khởi tạo lại driver thật tối đa 1 lần
                 prev_driver = os.environ.get("SDL_AUDIODRIVER")
-                if (prev_driver or "").lower() != "dummy":
+                if not self._real_mixer_retried and (prev_driver or "").lower() != "dummy":
+                    self._real_mixer_retried = True
+                    try:
+                        pygame.mixer.quit()
+                        pygame.mixer.init(frequency=24000)
+                        if pygame.mixer.get_init():
+                            self._mixer_is_dummy = False
+                            return True
+                    except Exception:
+                        pass
                     try:
                         os.environ["SDL_AUDIODRIVER"] = "dummy"
                         pygame.mixer.init(frequency=24000)
-                        return bool(pygame.mixer.get_init())
-                    except Exception as dummy_err:
-                        print(f"[!] Lỗi khởi tạo pygame mixer (dummy fallback): {dummy_err}")
+                        if pygame.mixer.get_init():
+                            self._mixer_is_dummy = True
+                    except Exception:
+                        pass
+                    finally:
                         if prev_driver is None:
                             os.environ.pop("SDL_AUDIODRIVER", None)
                         else:
                             os.environ["SDL_AUDIODRIVER"] = prev_driver
-                return False
+                return bool(pygame.mixer.get_init())
+
+            prev_driver = os.environ.get("SDL_AUDIODRIVER")
+            try:
+                pygame.mixer.init(frequency=24000)
+                if pygame.mixer.get_init():
+                    self._mixer_is_dummy = (os.environ.get("SDL_AUDIODRIVER", "").lower() == "dummy")
+                    return True
+            except Exception as e:
+                print(f"[!] Lỗi khởi tạo pygame mixer: {e}")
+
+            if (prev_driver or "").lower() != "dummy":
+                try:
+                    os.environ["SDL_AUDIODRIVER"] = "dummy"
+                    pygame.mixer.init(frequency=24000)
+                    if pygame.mixer.get_init():
+                        self._mixer_is_dummy = True
+                        return True
+                except Exception as dummy_err:
+                    print(f"[!] Lỗi khởi tạo pygame mixer (dummy fallback): {dummy_err}")
+                finally:
+                    if prev_driver is None:
+                        os.environ.pop("SDL_AUDIODRIVER", None)
+                    else:
+                        os.environ["SDL_AUDIODRIVER"] = prev_driver
+            return False
 
     @staticmethod
     def _run_async(coro):
-        """Chạy coroutine an toàn dù đang ở trong event loop hay trong sandbox chặn socketpair."""
+        """Chạy coroutine an toàn dù đang ở trong event loop hay Python 3.10/sandbox chặn socketpair."""
         def _run_fresh(target_coro):
             is_patched = (
                 getattr(asyncio.run, "__module__", "") != "asyncio.runners"
@@ -482,8 +542,17 @@ class TextToSpeech:
             )
             if is_patched or _can_use_socketpair():
                 return asyncio.run(target_coro)
-            with asyncio.Runner(loop_factory=_SocketlessEventLoop) as runner:
-                return runner.run(target_coro)
+            if hasattr(asyncio, "Runner"):
+                with asyncio.Runner(loop_factory=_SocketlessEventLoop) as runner:
+                    return runner.run(target_coro)
+            loop = _SocketlessEventLoop()
+            try:
+                return loop.run_until_complete(target_coro)
+            finally:
+                try:
+                    loop.close()
+                except Exception:
+                    pass
 
         try:
             loop = asyncio.get_running_loop()
@@ -585,9 +654,11 @@ class TextToSpeech:
             return {"audio_path": None, "cleaned_text": "", "latency_sec": 0.0, "is_fallback": False}
 
         if self.engine_mode == "local":
-            return self.local_engine.synthesize(cleaned_text, output_path, pre_normalized=True)
+            return await asyncio.to_thread(
+                self.local_engine.synthesize, cleaned_text, output_path, True
+            )
 
-        target_path = Path(output_path) if output_path else DATA_DIR / f"tts_{int(time.time()*1000)}.mp3"
+        target_path = Path(output_path) if output_path else DATA_DIR / f"tts_{int(time.time()*1000)}_{next(self._mp3_seq)}.mp3"
         target_path.parent.mkdir(parents=True, exist_ok=True)
 
         allowed, cb_state = self._begin_edge_attempt()
@@ -596,9 +667,11 @@ class TextToSpeech:
                 cleaned_text, target_path, start_time, fallback_on_error, announce_hybrid=False
             )
 
+        cb_recorded = False
         try:
             await self._async_synthesize(cleaned_text, target_path)
             self._record_edge_success()
+            cb_recorded = True
             if target_path != DEFAULT_TTS_AUDIO and target_path.exists():
                 try:
                     import shutil
@@ -607,9 +680,10 @@ class TextToSpeech:
                     pass
             self._cleanup_old_cache(max_files=15)
         except Exception as e:
+            cb_recorded = True
             err_desc = self._format_exc(e)
             print(f"[!] Lỗi kết nối tổng hợp giọng nói Edge-TTS (async): {err_desc}")
-            if target_path.exists() and target_path.stat().st_size <= 300:
+            if target_path.exists():
                 try:
                     target_path.unlink()
                 except Exception:
@@ -618,6 +692,10 @@ class TextToSpeech:
             return self._fallback_synthesize_result(
                 cleaned_text, target_path, start_time, fallback_on_error, announce_hybrid=True
             )
+        finally:
+            if not cb_recorded:
+                with self._cb_lock:
+                    self._cb_half_open_inflight = False
 
         return {
             "audio_path": target_path,
@@ -656,7 +734,7 @@ class TextToSpeech:
             return self.local_engine.synthesize(cleaned_text, output_path, pre_normalized=True)
 
         with self._synth_lock:
-            target_path = Path(output_path) if output_path else DATA_DIR / f"tts_{int(time.time()*1000)}.mp3"
+            target_path = Path(output_path) if output_path else DATA_DIR / f"tts_{int(time.time()*1000)}_{next(self._mp3_seq)}.mp3"
             target_path.parent.mkdir(parents=True, exist_ok=True)
 
             # Kiểm tra Circuit Breaker trước khi thử mạng Edge-TTS
@@ -667,6 +745,7 @@ class TextToSpeech:
                 )
 
             # 3. Chạy tổng hợp giọng nói an toàn (tránh lỗi lồng Event Loop và tránh treo socketpair trong sandbox)
+            cb_recorded = False
             try:
                 coro = self._async_synthesize(cleaned_text, target_path)
                 try:
@@ -679,6 +758,7 @@ class TextToSpeech:
                     raise
 
                 self._record_edge_success()
+                cb_recorded = True
 
                 # Tạo bản copy vào file mặc định để tương thích các script cũ
                 if target_path != DEFAULT_TTS_AUDIO and target_path.exists():
@@ -691,9 +771,10 @@ class TextToSpeech:
                 # Tự động dọn dẹp các tệp mp3 cũ để bảo vệ dung lượng đĩa
                 self._cleanup_old_cache(max_files=15)
             except Exception as e:
+                cb_recorded = True
                 err_desc = self._format_exc(e)
                 print(f"[!] Lỗi kết nối tổng hợp giọng nói Edge-TTS ({cb_state}): {err_desc}")
-                if target_path.exists() and target_path.stat().st_size <= 300:
+                if target_path.exists():
                     try:
                         target_path.unlink()
                     except Exception:
@@ -702,6 +783,10 @@ class TextToSpeech:
                 return self._fallback_synthesize_result(
                     cleaned_text, target_path, start_time, fallback_on_error, announce_hybrid=True
                 )
+            finally:
+                if not cb_recorded:
+                    with self._cb_lock:
+                        self._cb_half_open_inflight = False
 
         latency_sec = round(time.time() - start_time, 2)
         return {
@@ -715,7 +800,9 @@ class TextToSpeech:
         """Kiểm tra loa hiện tại có đang phát âm thanh hoặc streaming hay không."""
         if self._is_playing_event.is_set():
             return True
-        if self._streaming_stop_event is not None and not self._streaming_stop_event.is_set():
+        with self._cb_lock:
+            stop_ev = self._streaming_stop_event
+        if stop_ev is not None and not stop_ev.is_set():
             return True
         try:
             with self._mixer_lock:
@@ -735,6 +822,8 @@ class TextToSpeech:
         - block=False: Phát nền không chặn luồng
         Trả về True nếu phát trọn vẹn, False nếu bị ngắt hoặc không tìm thấy file.
         """
+        if not self._init_audio:
+            return False
         with self._play_lock:
             if self._interrupted_event.is_set() or (stop_event is not None and stop_event.is_set()):
                 return False
@@ -813,14 +902,16 @@ class TextToSpeech:
         Hàm tiện ích trọn gói:
         Văn bản -> Chuẩn hóa -> Sinh giọng nói MP3 -> Phát ngay ra Loa.
         """
-        self._interrupted_event.clear()
-        res = self.synthesize(text, fallback_on_error=True)
-        played_ok = True
-        if self._init_audio and res["audio_path"] and res["audio_path"].exists():
-            print(f"[*] Đang phát ra loa ({self.voice})...")
-            played_ok = self.play(res["audio_path"], block=block)
-        res["interrupted"] = bool(self._interrupted_event.is_set() or not played_ok)
-        return res
+        with self._speak_session_lock:
+            self._interrupted_event.clear()
+            res = self.synthesize(text, fallback_on_error=True)
+            played_ok = True
+            audio_p = res.get("audio_path")
+            if self._init_audio and audio_p and Path(audio_p).exists():
+                print(f"[*] Đang phát ra loa ({self.voice})...")
+                played_ok = self.play(audio_p, block=block)
+            res["interrupted"] = bool(self._interrupted_event.is_set() or not played_ok)
+            return res
 
     def _drain_audio_queue_playback(
         self,
@@ -862,152 +953,159 @@ class TextToSpeech:
         4. Loa phát tuần tự liền mạch không có khoảng lặng.
         """
         start_time = time.time()
-        should_play = play_audio if play_audio is not None else block
-        self._interrupted_event.clear()
+        should_play = (play_audio if play_audio is not None else block) and self._init_audio
+        with self._speak_session_lock:
+            self._interrupted_event.clear()
 
-        cleaned_text = normalize_for_tts(text)
-        if not cleaned_text:
-            return {"audio_path": None, "cleaned_text": "", "ttfa_sec": 0.0, "total_sec": 0.0, "is_fallback": False, "interrupted": False}
+            cleaned_text = normalize_for_tts(text)
+            if not cleaned_text:
+                return {"audio_path": None, "cleaned_text": "", "ttfa_sec": 0.0, "total_sec": 0.0, "playback_sec": 0.0, "is_fallback": False, "interrupted": False}
 
-        sentences = split_sentences(cleaned_text)
-        synth_is_mocked = "synthesize" in self.__dict__
-        if len(sentences) <= 1:
-            if not synth_is_mocked and self.engine_mode == "local":
-                res = self.local_engine.synthesize(cleaned_text, pre_normalized=True)
-            else:
-                res = self.synthesize(cleaned_text, fallback_on_error=True)
-            ttfa = round(time.time() - start_time, 2)
-            if on_first_audio_callback:
-                try:
-                    on_first_audio_callback(ttfa)
-                except Exception:
-                    pass
-            playback_sec = 0.0
-            if should_play and res["audio_path"] and res["audio_path"].exists():
-                t_p = time.time()
-                self.play(res["audio_path"], block=block)
-                playback_sec = round(time.time() - t_p, 2)
-            return {
-                "audio_path": res["audio_path"],
-                "cleaned_text": cleaned_text,
-                "ttfa_sec": ttfa,
-                "total_sec": round(time.time() - start_time, 2),
-                "playback_sec": playback_sec,
-                "is_fallback": bool(res.get("is_fallback", False)),
-                "interrupted": bool(self._interrupted_event.is_set()),
-            }
-
-        audio_queue: queue.Queue = queue.Queue()
-        stop_worker = threading.Event()
-        self._streaming_stop_event = stop_worker
-
-        try:
-            # 1. Tổng hợp câu đầu tiên ngay lập tức
-            first_sentence = sentences[0]
-            if not synth_is_mocked and self.engine_mode == "local":
-                first_res = self.local_engine.synthesize(first_sentence, pre_normalized=True)
-            else:
-                first_res = self.synthesize(first_sentence, fallback_on_error=True)
-            ttfa = round(time.time() - start_time, 2)
-            if on_first_audio_callback:
-                try:
-                    on_first_audio_callback(ttfa)
-                except Exception:
-                    pass
-
-            first_audio = first_res["audio_path"]
-            used_fallback = bool(first_res.get("is_fallback", False))
-
-            # 2. Nếu câu đầu tiên hoàn toàn không tổng hợp được (mọi engine đều lỗi)
-            if not first_audio or not Path(first_audio).exists():
-                fallback = self.get_fallback_audio()
+            sentences = split_sentences(cleaned_text)
+            synth_is_mocked = "synthesize" in self.__dict__
+            if len(sentences) <= 1:
+                if not synth_is_mocked and self.engine_mode == "local":
+                    res = self.local_engine.synthesize(cleaned_text, pre_normalized=True)
+                else:
+                    res = self.synthesize(cleaned_text, fallback_on_error=True)
+                ttfa = round(time.time() - start_time, 2)
+                if on_first_audio_callback:
+                    try:
+                        on_first_audio_callback(ttfa)
+                    except Exception:
+                        pass
                 playback_sec = 0.0
-                if should_play and fallback and fallback.exists():
-                    print("[🛡️ CIRCUIT BREAKER] Kích hoạt âm báo cục bộ (Offline Fallback Chime) khi mọi engine TTS gián đoạn.")
+                if should_play and res["audio_path"] and res["audio_path"].exists():
                     t_p = time.time()
-                    self.play(fallback, block=block)
+                    self.play(res["audio_path"], block=block)
                     playback_sec = round(time.time() - t_p, 2)
                 return {
-                    "audio_path": fallback,
+                    "audio_path": res["audio_path"],
                     "cleaned_text": cleaned_text,
                     "ttfa_sec": ttfa,
                     "total_sec": round(time.time() - start_time, 2),
                     "playback_sec": playback_sec,
-                    "is_fallback": True,
+                    "is_fallback": bool(res.get("is_fallback", False)),
+                    "interrupted": bool(self._interrupted_event.is_set()),
                 }
 
-            # 2b. Nếu câu đầu tiên chỉ rơi về offline_fallback_chime (vd engine_mode='edge' hoặc local đều lỗi),
-            # phát duy nhất 1 lần Chime, không tổng hợp tiếp các câu còn lại sang Local/Chime khác.
-            if (
-                used_fallback
-                and (
-                    first_res.get("engine") == "chime"
-                    or (self.fallback_audio_path is not None and Path(first_audio) == Path(self.fallback_audio_path))
-                )
-            ):
+            audio_queue: queue.Queue = queue.Queue()
+            stop_worker = threading.Event()
+            with self._cb_lock:
+                self._streaming_stop_event = stop_worker
+
+            try:
+                # 1. Tổng hợp câu đầu tiên ngay lập tức
+                first_sentence = sentences[0]
+                if not synth_is_mocked and self.engine_mode == "local":
+                    first_res = self.local_engine.synthesize(first_sentence, pre_normalized=True)
+                else:
+                    first_res = self.synthesize(first_sentence, fallback_on_error=True)
+                ttfa = round(time.time() - start_time, 2)
+                if on_first_audio_callback:
+                    try:
+                        on_first_audio_callback(ttfa)
+                    except Exception:
+                        pass
+
+                first_audio = first_res["audio_path"]
+                used_fallback = bool(first_res.get("is_fallback", False))
+
+                # 2. Nếu câu đầu tiên hoàn toàn không tổng hợp được (mọi engine đều lỗi)
+                if not first_audio or not Path(first_audio).exists():
+                    fallback = self.get_fallback_audio()
+                    playback_sec = 0.0
+                    if should_play and fallback and fallback.exists():
+                        print("[🛡️ CIRCUIT BREAKER] Kích hoạt âm báo cục bộ (Offline Fallback Chime) khi mọi engine TTS gián đoạn.")
+                        t_p = time.time()
+                        self.play(fallback, block=block)
+                        playback_sec = round(time.time() - t_p, 2)
+                    return {
+                        "audio_path": fallback,
+                        "cleaned_text": cleaned_text,
+                        "ttfa_sec": ttfa,
+                        "total_sec": round(time.time() - start_time, 2),
+                        "playback_sec": playback_sec,
+                        "is_fallback": True,
+                        "interrupted": bool(self._interrupted_event.is_set()),
+                    }
+
+                # 2b. Nếu câu đầu tiên chỉ rơi về offline_fallback_chime, phát 1 lần Chime và dừng ngay
+                if (
+                    used_fallback
+                    and (
+                        first_res.get("engine") in ("chime", "offline_chime")
+                        or (self.fallback_audio_path is not None and Path(first_audio) == Path(self.fallback_audio_path))
+                    )
+                ):
+                    playback_sec = 0.0
+                    if should_play:
+                        t_p = time.time()
+                        self.play(first_audio, block=block)
+                        playback_sec = round(time.time() - t_p, 2)
+                    return {
+                        "audio_path": first_audio,
+                        "cleaned_text": cleaned_text,
+                        "ttfa_sec": ttfa,
+                        "total_sec": round(time.time() - start_time, 2),
+                        "playback_sec": playback_sec,
+                        "is_fallback": True,
+                        "interrupted": bool(self._interrupted_event.is_set()),
+                    }
+
+                # 3. Khóa tính nhất quán giọng đọc (Voice Consistency Lock)
+                use_local_only_for_rest = used_fallback or (self.engine_mode == "local")
+
+                def background_synthesizer():
+                    nonlocal use_local_only_for_rest, used_fallback
+                    for s in sentences[1:]:
+                        if stop_worker.is_set() or self._interrupted_event.is_set():
+                            break
+                        try:
+                            if use_local_only_for_rest:
+                                s_res = self.local_engine.synthesize(s, pre_normalized=True)
+                                if s_res.get("is_fallback", False) or s_res.get("engine") in ("chime", "offline_chime"):
+                                    used_fallback = True
+                            else:
+                                s_res = self.synthesize(s, fallback_on_error=True)
+                                if s_res.get("is_fallback", False):
+                                    use_local_only_for_rest = True
+                                    used_fallback = True
+                            if should_play and not stop_worker.is_set() and s_res.get("audio_path") and Path(s_res["audio_path"]).exists():
+                                audio_queue.put(Path(s_res["audio_path"]))
+                        except Exception:
+                            pass
+                    if should_play:
+                        audio_queue.put(None)
+
+                worker_thread = threading.Thread(target=background_synthesizer, daemon=True)
+                worker_thread.start()
+
                 playback_sec = 0.0
                 if should_play:
-                    t_p = time.time()
-                    self.play(first_audio, block=block)
-                    playback_sec = round(time.time() - t_p, 2)
+                    if first_audio and Path(first_audio).exists():
+                        t_p = time.time()
+                        self.play(first_audio, block=True, stop_event=stop_worker)
+                        playback_sec += time.time() - t_p
+                    playback_sec += self._drain_audio_queue_playback(audio_queue, stop_worker, True)
+                join_timeout = 0.5 if (stop_worker.is_set() or self._interrupted_event.is_set()) else 10.0
+                worker_thread.join(timeout=join_timeout)
+
+                total_time = round(time.time() - start_time, 2)
                 return {
                     "audio_path": first_audio,
                     "cleaned_text": cleaned_text,
                     "ttfa_sec": ttfa,
-                    "total_sec": round(time.time() - start_time, 2),
-                    "playback_sec": playback_sec,
-                    "is_fallback": True,
+                    "total_sec": total_time,
+                    "playback_sec": round(playback_sec, 2),
+                    "is_fallback": bool(used_fallback),
+                    "interrupted": bool(self._interrupted_event.is_set() or stop_worker.is_set()),
                 }
-
-            # 3. Khóa tính nhất quán giọng đọc (Voice Consistency Lock)
-            use_local_only_for_rest = used_fallback or (self.engine_mode == "local")
-
-            def background_synthesizer():
-                nonlocal use_local_only_for_rest, used_fallback
-                for s in sentences[1:]:
-                    if stop_worker.is_set():
-                        break
-                    try:
-                        if use_local_only_for_rest:
-                            s_res = self.local_engine.synthesize(s, pre_normalized=True)
-                        else:
-                            s_res = self.synthesize(s, fallback_on_error=True)
-                            if s_res.get("is_fallback", False):
-                                use_local_only_for_rest = True
-                                used_fallback = True
-                        if should_play and s_res.get("audio_path") and Path(s_res["audio_path"]).exists():
-                            audio_queue.put(Path(s_res["audio_path"]))
-                    except Exception:
-                        pass
-                if should_play:
-                    audio_queue.put(None)
-
-            worker_thread = threading.Thread(target=background_synthesizer, daemon=True)
-            worker_thread.start()
-
-            playback_sec = 0.0
-            if should_play:
-                if first_audio and Path(first_audio).exists():
-                    t_p = time.time()
-                    self.play(first_audio, block=True, stop_event=stop_worker)
-                    playback_sec += time.time() - t_p
-                playback_sec += self._drain_audio_queue_playback(audio_queue, stop_worker, True)
-            worker_thread.join(timeout=1.0)
-
-            total_time = round(time.time() - start_time, 2)
-            return {
-                "audio_path": first_audio,
-                "cleaned_text": cleaned_text,
-                "ttfa_sec": ttfa,
-                "total_sec": total_time,
-                "playback_sec": round(playback_sec, 2),
-                "is_fallback": bool(used_fallback),
-                "interrupted": bool(self._interrupted_event.is_set() or stop_worker.is_set()),
-            }
-        finally:
-            stop_worker.set()
-            if self._streaming_stop_event is stop_worker:
-                self._streaming_stop_event = None
+            finally:
+                stop_worker.set()
+                with self._cb_lock:
+                    if self._streaming_stop_event is stop_worker:
+                        self._streaming_stop_event = None
 
     def speak_from_token_stream(
         self,
@@ -1025,147 +1123,167 @@ class TextToSpeech:
         - Luồng chính (Consumer): phát câu 1 ngay khi sẵn sàng trong khi LLM vẫn đang sinh các câu tiếp theo.
         """
         start_time = time.time()
-        should_play = play_audio if play_audio is not None else block
-        self._interrupted_event.clear()
+        should_play = (play_audio if play_audio is not None else block) and self._init_audio
+        with self._speak_session_lock:
+            self._interrupted_event.clear()
 
-        sentence_queue: queue.Queue = queue.Queue()
-        audio_queue: queue.Queue = queue.Queue()
-        stop_worker = threading.Event()
-        self._streaming_stop_event = stop_worker
+            sentence_queue: queue.Queue = queue.Queue()
+            audio_queue: queue.Queue = queue.Queue()
+            stop_worker = threading.Event()
+            with self._cb_lock:
+                self._streaming_stop_event = stop_worker
 
-        raw_chunks: List[str] = []
-        sentences_emitted: List[str] = []
-        first_audio_holder: List[Optional[Path]] = [None]
-        ttfa_holder: List[float] = [0.0]
-        synth_sec_holder: List[float] = [0.0]
-        synth_is_mocked = "synthesize" in self.__dict__
-        state_flags = {
-            "used_fallback": False,
-            "use_local_only": self.engine_mode == "local",
-            "first_audio_fired": False,
-            "chime_only": False,
-        }
+            state_lock = threading.Lock()
+            raw_chunks: List[str] = []
+            sentences_emitted: List[str] = []
+            first_audio_holder: List[Optional[Path]] = [None]
+            ttfa_holder: List[float] = [0.0]
+            synth_sec_holder: List[float] = [0.0]
+            synth_is_mocked = "synthesize" in self.__dict__
+            state_flags = {
+                "used_fallback": False,
+                "use_local_only": self.engine_mode == "local",
+                "first_audio_fired": False,
+                "chime_only": False,
+            }
 
-        def token_producer() -> None:
-            def _capturing_iter() -> Iterator[str]:
-                for tok in token_iter:
-                    if stop_worker.is_set():
-                        break
-                    if tok:
-                        s_tok = str(tok)
-                        raw_chunks.append(s_tok)
-                        yield s_tok
+            def token_producer() -> None:
+                def _capturing_iter() -> Iterator[str]:
+                    for tok in token_iter:
+                        if stop_worker.is_set() or self._interrupted_event.is_set():
+                            break
+                        if tok:
+                            s_tok = str(tok)
+                            with state_lock:
+                                raw_chunks.append(s_tok)
+                            yield s_tok
 
-            try:
-                for sent in iter_stream_sentences(
-                    _capturing_iter(),
-                    min_chars=min_chars,
-                    first_clause_min_chars=first_clause_min_chars,
-                ):
-                    if stop_worker.is_set():
-                        break
-                    sentences_emitted.append(sent)
-                    sentence_queue.put(sent)
-            except Exception as exc:
-                print(f"[!] Lỗi đọc luồng token LLM: {exc}")
-            finally:
-                sentence_queue.put(None)
+                try:
+                    for sent in iter_stream_sentences(
+                        _capturing_iter(),
+                        min_chars=min_chars,
+                        first_clause_min_chars=first_clause_min_chars,
+                    ):
+                        if stop_worker.is_set() or self._interrupted_event.is_set():
+                            break
+                        with state_lock:
+                            sentences_emitted.append(sent)
+                        sentence_queue.put(sent)
+                except Exception as exc:
+                    print(f"[!] Lỗi đọc luồng token LLM: {exc}")
+                finally:
+                    sentence_queue.put(None)
 
-        def synth_worker() -> None:
-            t_synth0 = time.time()
-            try:
-                while True:
-                    sent = sentence_queue.get()
-                    if sent is None:
-                        break
-                    if stop_worker.is_set() or state_flags["chime_only"]:
-                        break
+            def synth_worker() -> None:
+                t_synth0 = time.time()
+                try:
+                    while True:
+                        sent = sentence_queue.get()
+                        if sent is None:
+                            break
+                        if stop_worker.is_set() or self._interrupted_event.is_set() or state_flags["chime_only"]:
+                            break
 
-                    try:
-                        if not synth_is_mocked and state_flags["use_local_only"]:
-                            s_res = self.local_engine.synthesize(sent)
-                        elif state_flags["use_local_only"] and state_flags["first_audio_fired"]:
-                            s_res = self.local_engine.synthesize(sent)
-                        else:
-                            s_res = self.synthesize(sent, fallback_on_error=True)
-                            if s_res.get("is_fallback", False):
-                                state_flags["used_fallback"] = True
-                                state_flags["use_local_only"] = True
-
-                        if not s_res.get("cleaned_text"):
-                            continue
-
-                        audio_path = s_res.get("audio_path")
-                        if not state_flags["first_audio_fired"]:
-                            state_flags["first_audio_fired"] = True
-                            ttfa_val = round(time.time() - start_time, 2)
-                            ttfa_holder[0] = ttfa_val
-                            if not audio_path or not Path(audio_path).exists():
-                                fb = self.get_fallback_audio()
-                                if fb and fb.exists():
-                                    audio_path = fb
+                        try:
+                            if not synth_is_mocked and state_flags["use_local_only"]:
+                                s_res = self.local_engine.synthesize(sent)
+                                if s_res.get("is_fallback", False) or s_res.get("engine") in ("chime", "offline_chime"):
                                     state_flags["used_fallback"] = True
-                            if audio_path and Path(audio_path).exists():
-                                first_audio_holder[0] = Path(audio_path)
-                            if on_first_audio_callback:
-                                try:
-                                    on_first_audio_callback(ttfa_val)
-                                except Exception:
-                                    pass
-                            if (
-                                state_flags["used_fallback"]
-                                and (
-                                    s_res.get("engine") == "chime"
-                                    or (self.fallback_audio_path is not None and first_audio_holder[0] == self.fallback_audio_path)
-                                )
-                            ):
-                                if should_play:
-                                    audio_queue.put(first_audio_holder[0])
-                                state_flags["chime_only"] = True
+                            elif state_flags["use_local_only"] and state_flags["first_audio_fired"]:
+                                s_res = self.local_engine.synthesize(sent)
+                                if s_res.get("is_fallback", False) or s_res.get("engine") in ("chime", "offline_chime"):
+                                    state_flags["used_fallback"] = True
+                            else:
+                                s_res = self.synthesize(sent, fallback_on_error=True)
+                                if s_res.get("is_fallback", False):
+                                    state_flags["used_fallback"] = True
+                                    state_flags["use_local_only"] = True
+
+                            if not s_res.get("cleaned_text"):
                                 continue
 
-                        if should_play and audio_path and Path(audio_path).exists():
-                            audio_queue.put(Path(audio_path))
-                    except Exception:
-                        pass
-            finally:
-                synth_sec_holder[0] = round(time.time() - t_synth0, 2)
+                            audio_path = s_res.get("audio_path")
+                            if not state_flags["first_audio_fired"]:
+                                state_flags["first_audio_fired"] = True
+                                ttfa_val = round(time.time() - start_time, 2)
+                                with state_lock:
+                                    ttfa_holder[0] = ttfa_val
+                                if not audio_path or not Path(audio_path).exists():
+                                    fb = self.get_fallback_audio()
+                                    if fb and fb.exists():
+                                        audio_path = fb
+                                        state_flags["used_fallback"] = True
+                                if audio_path and Path(audio_path).exists():
+                                    with state_lock:
+                                        first_audio_holder[0] = Path(audio_path)
+                                if on_first_audio_callback:
+                                    try:
+                                        on_first_audio_callback(ttfa_val)
+                                    except Exception:
+                                        pass
+                                if (
+                                    state_flags["used_fallback"]
+                                    and (
+                                        s_res.get("engine") in ("chime", "offline_chime")
+                                        or (self.fallback_audio_path is not None and first_audio_holder[0] == self.fallback_audio_path)
+                                    )
+                                ):
+                                    if should_play:
+                                        audio_queue.put(first_audio_holder[0])
+                                    state_flags["chime_only"] = True
+                                    break
+
+                            if should_play and not stop_worker.is_set() and audio_path and Path(audio_path).exists():
+                                audio_queue.put(Path(audio_path))
+                        except Exception:
+                            pass
+                finally:
+                    with state_lock:
+                        synth_sec_holder[0] = round(time.time() - t_synth0, 2)
+                    if should_play:
+                        audio_queue.put(None)
+
+            try:
+                producer_thread = threading.Thread(target=token_producer, daemon=True)
+                synth_thread = threading.Thread(target=synth_worker, daemon=True)
+                producer_thread.start()
+                synth_thread.start()
+
                 if should_play:
-                    audio_queue.put(None)
+                    playback_sec = self._drain_audio_queue_playback(audio_queue, stop_worker, True)
+                else:
+                    playback_sec = 0.0
+                join_timeout = 0.5 if (stop_worker.is_set() or self._interrupted_event.is_set()) else 30.0
+                producer_thread.join(timeout=join_timeout)
+                synth_thread.join(timeout=join_timeout)
 
-        try:
-            producer_thread = threading.Thread(target=token_producer, daemon=True)
-            synth_thread = threading.Thread(target=synth_worker, daemon=True)
-            producer_thread.start()
-            synth_thread.start()
+                with state_lock:
+                    chunks_copy = list(raw_chunks)
+                    sent_count = len(sentences_emitted)
+                    first_audio_out = first_audio_holder[0]
+                    ttfa_out = ttfa_holder[0]
+                    synth_sec_out = synth_sec_holder[0]
 
-            if should_play:
-                playback_sec = self._drain_audio_queue_playback(audio_queue, stop_worker, True)
-            else:
-                playback_sec = 0.0
-            join_timeout = 0.5 if (stop_worker.is_set() or self._interrupted_event.is_set()) else 30.0
-            producer_thread.join(timeout=join_timeout)
-            synth_thread.join(timeout=join_timeout)
-
-            full_text = (raw_chunks[0] if len(raw_chunks) == 1 else "".join(raw_chunks)).strip() if raw_chunks else ""
-            cleaned_full = normalize_for_tts(full_text) if full_text else ""
-            total_time = round(time.time() - start_time, 2)
-            return {
-                "audio_path": first_audio_holder[0],
-                "text": full_text,
-                "cleaned_text": cleaned_full,
-                "ttfa_sec": ttfa_holder[0],
-                "tts_synth_sec": synth_sec_holder[0],
-                "total_sec": total_time,
-                "playback_sec": playback_sec,
-                "sentences_count": len(sentences_emitted),
-                "is_fallback": bool(state_flags["used_fallback"]),
-                "interrupted": bool(self._interrupted_event.is_set()),
-            }
-        finally:
-            stop_worker.set()
-            if self._streaming_stop_event is stop_worker:
-                self._streaming_stop_event = None
+                full_text = (chunks_copy[0] if len(chunks_copy) == 1 else "".join(chunks_copy)).strip() if chunks_copy else ""
+                cleaned_full = normalize_for_tts(full_text) if full_text else ""
+                total_time = round(time.time() - start_time, 2)
+                return {
+                    "audio_path": first_audio_out,
+                    "text": full_text,
+                    "cleaned_text": cleaned_full,
+                    "ttfa_sec": ttfa_out,
+                    "tts_synth_sec": synth_sec_out,
+                    "total_sec": total_time,
+                    "playback_sec": playback_sec,
+                    "sentences_count": sent_count,
+                    "is_fallback": bool(state_flags["used_fallback"]),
+                    "interrupted": bool(self._interrupted_event.is_set()),
+                }
+            finally:
+                stop_worker.set()
+                with self._cb_lock:
+                    if self._streaming_stop_event is stop_worker:
+                        self._streaming_stop_event = None
 
 
 if __name__ == "__main__":

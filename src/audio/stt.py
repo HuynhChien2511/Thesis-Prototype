@@ -2,6 +2,7 @@
 Module Speech-to-Text (STT) nhận diện giọng nói tiếng Việt bằng Faster-Whisper (Sprint 2 - Đôi tai).
 Chạy tăng tốc trên GPU NVIDIA (CUDA) với cơ chế tự động Fallback sang CPU nếu cần.
 """
+import io
 import sys
 import time
 from pathlib import Path
@@ -42,21 +43,24 @@ from src.config import (
     AUDIO_SAMPLE_RATE
 )
 
-# Đảm bảo UTF-8 console trên Windows
-if sys.stdout.encoding != 'utf-8':
+# Đảm bảo UTF-8 console trên Windows (an toàn khi headless)
+if getattr(sys.stdout, "encoding", None) != "utf-8":
     try:
-        sys.stdout.reconfigure(encoding='utf-8')
-        sys.stderr.reconfigure(encoding='utf-8')
-    except AttributeError:
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8")
+        if hasattr(sys.stderr, "reconfigure"):
+            sys.stderr.reconfigure(encoding="utf-8")
+    except (AttributeError, ValueError, io.UnsupportedOperation, OSError):
         pass
 
 
 class SpeechToText:
-    DEFAULT_ADMIN_PROMPT = (
-        "Thủ tục hành chính tại UBND: làm thẻ căn cước, cấp hộ chiếu, đăng ký tạm trú, "
-        "đăng ký kết hôn, đăng ký khai sinh, VNeID; dẫn tới bàn hướng dẫn, phòng một cửa, "
-        "phòng công chứng, trạm sạc pin."
+    DEFAULT_ADMIN_HOTWORDS = (
+        "căn cước, hộ chiếu, tạm trú, kết hôn, khai sinh, VNeID, BHYT, "
+        "hộ kinh doanh, chứng thực, phòng một cửa, bàn hướng dẫn, phòng công chứng, "
+        "trạm sạc pin, dừng lại"
     )
+    DEFAULT_ADMIN_PROMPT = DEFAULT_ADMIN_HOTWORDS
     _MIN_AUDIO_SEC = 1.35
     _EDGE_CHECK_SEC = 2.0
     _EDGE_PAD_SEC = 0.30
@@ -81,9 +85,9 @@ class SpeechToText:
         self.model = self._load_model()
 
     def _use_without_timestamps(self) -> bool:
-        """Tắt sinh token timestamp trên các model nhẹ (small/base/tiny) để giảm độ trễ giải mã."""
+        """Tắt sinh token timestamp khi beam_size <= 3 (gồm cả medium) để tăng tốc và giảm lặp ở khoảng lặng."""
         name_low = str(self.model_name or "").lower()
-        return self.beam_size <= 3 and "medium" not in name_low and "large" not in name_low
+        return self.beam_size <= 3 and "large" not in name_low
 
     def _resolve_model_source(self) -> str:
         """Ưu tiên đường dẫn snapshot cục bộ trong cache HF để tránh kiểm tra mạng khi khởi động."""
@@ -188,7 +192,7 @@ class SpeechToText:
                         dummy,
                         language="vi",
                         task="transcribe",
-                        initial_prompt=self.DEFAULT_ADMIN_PROMPT,
+                        hotwords=self.DEFAULT_ADMIN_HOTWORDS,
                         beam_size=self.beam_size,
                         best_of=1,
                         temperature=0.0,
@@ -211,11 +215,14 @@ class SpeechToText:
         """Tải mô hình Faster-Whisper với cơ chế Fallback an toàn."""
         print(f"[*] Đang nạp mô hình Whisper '{self.model_name}' trên thiết bị '{self.device}' ({self.compute_type})...")
         model_source = self._resolve_model_source()
+        local_only_only = bool(os.getenv("HF_HUB_OFFLINE", "").lower() in ("1", "true", "yes"))
+        load_kwargs = {"local_files_only": True} if (local_only_only or os.path.isdir(model_source)) else {}
         try:
             model = WhisperModel(
                 model_source,
                 device=self.device,
-                compute_type=self.compute_type
+                compute_type=self.compute_type,
+                **load_kwargs,
             )
             dev_label = f"GPU {self.device.upper()}" if self.device.lower() != "cpu" else "CPU"
             print(f"[SUCCESS] Đã nạp thành công mô hình Whisper trên {dev_label}.")
@@ -229,7 +236,8 @@ class SpeechToText:
                 model = WhisperModel(
                     model_source,
                     device="cpu",
-                    compute_type="int8"
+                    compute_type="int8",
+                    local_files_only=bool(os.path.isdir(model_source) or local_only_only),
                 )
                 print("[SUCCESS] Đã nạp thành công mô hình Whisper trên CPU.")
                 return model
@@ -290,19 +298,22 @@ class SpeechToText:
                 }
             prepared_input = self._prepare_audio_array(prepared_input)
 
-        # Prompt từ khóa hành chính + điều hướng ngắn gọn
-        admin_prompt = self.DEFAULT_ADMIN_PROMPT
+        # Dùng hotwords thay cho initial_prompt liệt kê để tránh decoder lặp từ trong khoảng lặng
+        admin_hotwords = self.DEFAULT_ADMIN_HOTWORDS
         without_timestamps = self._use_without_timestamps()
 
         transcribe_kwargs: Dict[str, Any] = {
             "language": "vi",
             "task": "transcribe",
-            "initial_prompt": admin_prompt,
+            "hotwords": admin_hotwords,
             "beam_size": self.beam_size,
             "best_of": 1,
             "temperature": (0.0, 0.2),
             "without_timestamps": without_timestamps,
             "condition_on_previous_text": False,
+            "repetition_penalty": 1.15,
+            "no_repeat_ngram_size": 3,
+            "compression_ratio_threshold": 2.0,
             "no_speech_threshold": 0.85,
             "log_prob_threshold": -0.8,
             "vad_filter": self.vad_filter,
@@ -310,7 +321,7 @@ class SpeechToText:
         if self.vad_filter:
             transcribe_kwargs["vad_parameters"] = dict(
                 threshold=0.5,
-                min_silence_duration_ms=500,
+                min_silence_duration_ms=300,
                 speech_pad_ms=250,
             )
         lock = getattr(self, "_transcribe_lock", None) or threading.Lock()
@@ -325,7 +336,7 @@ class SpeechToText:
             "lalaschool",
             "ghiền mì gõ",
         )
-        prompt_lower = admin_prompt.lower().strip(" .,!?")
+        prompt_lower = admin_hotwords.lower().strip(" .,!?")
         is_short_clip = 0.0 < duration_sec <= 2.5
         max_no_speech = 0.82 if is_short_clip else 0.70
         min_avg_logprob = -1.35 if is_short_clip else -1.15

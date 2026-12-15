@@ -49,6 +49,7 @@ class GuardrailManager:
                     r"\b(bạn|mày|em|cậu|cháu)\s+(là\s+ai|tên\s+(là\s+)?gì|tên\s+chi)\b",
                     r"\bai\s+(tạo\s+ra|chế\s+tạo|làm\s+ra|phát\s+triển)\s+(bạn|mày|em|robot)\b",
                     r"\b(giới\s+thiệu\s+(về\s+)?bản\s+thân|bạn\s+làm\s+được\s+gì)\b",
+                    r"\b(bạn|em|robot|cậu)\s+(có\s+thể\s+)?(giúp|hỗ\s+trợ)\s*(?:được\s+)?(?:những\s+)?gì(?:\s+(?:cho\s+)?(?:tôi|mình|anh|chị|em))?(?:\s+(?:vậy|nhỉ|ạ|thế))?$",
                     r"\brobot\s+(tên\s+gì|là\s+ai)\b"
                 ],
                 "identity",
@@ -73,13 +74,13 @@ class GuardrailManager:
                     "Bác hoặc Anh/Chị cần làm thủ tục hồ sơ gì cứ nói với em nhé!"
                 )
             ),
-            # 3.3. Giải trí / Hát / Kể chuyện
+            # 3.3. Giải trí / Hát / Kể chuyện (chỉ bắt khi rõ ngữ cảnh giải trí, tránh chặn 'quán hát', 'hộ kinh doanh...')
             (
                 [
-                    r"\b(hát\s+(cho\s+nghe|một\s+bài|đi)?|biết\s+hát\s+không)\b",
-                    r"\b(kể\s+chuyện\s*(cười|ma|hài|vui)?|nói\s+đùa\s+đi)\b",
-                    r"\b(múa\s+đi|nhảy\s+đi|lắc\s+lư\s+đi)\b",
-                    r"\b(đọc\s+thơ\s+đi|làm\s+thơ\s+đi)\b"
+                    r"(?:^hát(?:\s+đi)?$|\b(?:hát\s+(?:cho\s+(?:tôi|mình|em|nghe)|một\s+bài|nghe\s+chơi|đi|nhạc)|biết\s+hát\s+không|hat\s+(?:cho\s+(?:toi|minh|em|nghe)|mot\s+bai|di)|biet\s+hat\s+khong)\b)",
+                    r"\b(kể\s+chuyện\s*(cười|ma|hài|vui)?|nói\s+đùa\s+đi|ke\s+chuyen)\b",
+                    r"\b(múa\s+đi|nhảy\s+đi|lắc\s+lư\s+đi|mua\s+di|nhay\s+di)\b",
+                    r"\b(đọc\s+thơ\s+đi|làm\s+thơ\s+đi|doc\s+tho|lam\s+tho)\b"
                 ],
                 "entertainment",
                 (
@@ -100,10 +101,10 @@ class GuardrailManager:
                     "Quý khách cần hỏi thêm thông tin gì về thủ tục hôm nay không ạ?"
                 )
             ),
-            # 3.5. Chào hỏi đơn thuần
+            # 3.5. Chào hỏi đơn thuần hoặc chào + hỏi khả năng hỗ trợ chung
             (
                 [
-                    r"^(chào\s+(bạn|em|robot)|xin\s+chào(\s+robot)?|hello(\s+robot)?|hi(\s+robot)?)$"
+                    r"^(?:chào\s+(?:bạn|em|robot)|xin\s+chào(?:\s+robot)?|hello(?:\s+robot)?|hi(?:\s+robot)?|chao\s+(?:ban|em|robot)|xin\s+chao(?:\s+robot)?)(?:[\s,!.]*(?:(?:bạn|em|robot)?\s*(?:có\s+thể\s+)?(?:giúp|hỗ\s+trợ)\s*(?:được\s+)?(?:những\s+)?gì(?:\s+(?:cho\s+)?(?:tôi|mình|anh|chị|em))?|(?:cho\s+)?(?:tôi|mình)\s+cần\s+(?:giúp\s+đỡ|hỗ\s+trợ)))?$"
                 ],
                 "greeting",
                 (
@@ -116,21 +117,28 @@ class GuardrailManager:
         # 4. Lạc đề hoàn toàn (Out-of-Scope Deflection)
         self.outofscope_patterns = [
             # Nấu ăn / Ẩm thực
-            r"\b(cách\s+nấu|nấu\s+(bún|phở|cơm|cháo|canh|thịt|cá)|công\s+thức\s+nấu|món\s+ăn|cách\s+làm\s+bánh)\b",
+            r"\b(cách\s+nấu|nấu\s+(bún|phở|cơm|cháo|canh|thịt|cá)|công\s+thức\s+nấu|món\s+ăn|cách\s+làm\s+bánh|cach\s+nau|nau\s+(bun|pho)|mon\s+an|cach\s+lam\s+banh)\b",
             # Trò chơi / Game giải trí
-            r"\b(chơi\s+game|liên\s+quân|free\s+fire|genshin|game\s+gì\s+hay|tải\s+game)\b",
+            r"\b(chơi\s+game|liên\s+quân|free\s+fire|genshin|game\s+gì\s+hay|tải\s+game|choi\s+game|tai\s+game)\b",
             # Giải toán / Học tập phổ thông
-            r"\b(giải\s+phương\s+trình|tính\s+đạo\s+hàm|tích\s+phân|giải\s+bài\s+tập\s+toán|viết\s+code|viết\s+phần\s+mềm)\b",
+            r"\b(giải\s+phương\s+trình|tính\s+đạo\s+hàm|tích\s+phân|giải\s+bài\s+tập\s+toán|viết\s+code|viết\s+phần\s+mềm|giai\s+phuong\s+trinh|viet\s+code|viet\s+phan\s+mem)\b",
             # Bói toán / Tử vi
-            r"\b(xem\s+bói|bói\s+toán|tử\s+vi|cung\s+hoàng\s+đạo|xem\s+chỉ\s+tay)\b"
+            r"\b(xem\s+bói|bói\s+toán|tử\s+vi|cung\s+hoàng\s+đạo|xem\s+chỉ\s+tay|xem\s+boi|boi\s+toan|tu\s+vi)\b"
         ]
         self._outofscope_regex = re.compile("|".join(self.outofscope_patterns), re.IGNORECASE)
+        self._admin_business_intent_regex = re.compile(
+            r"\b(đăng\s+ký\s+(?:kinh\s+doanh|hộ|xe|kết\s+hôn|khai\s+sinh|khai\s+tử|tạm\s+trú|thường\s+trú|hành\s+chính)|"
+            r"dang\s+ky\s+(?:kinh\s+doanh|ho|xe|ket\s+hon|khai\s+sinh|khai\s+tu|tam\s+tru|thuong\s+tru|hanh\s+chinh)|"
+            r"hộ\s+kinh\s+doanh|kinh\s+doanh|giấy\s+phép|cấp\s+phép|hành\s+chính|buôn\s+bán|mở\s+quán|mở\s+tiệm|hồ\s+sơ|giấy\s+tờ|"
+            r"ho\s+kinh\s+doanh|kinh\s+doanh|giay\s+phep|cap\s+phep|hanh\s+chinh|buon\s+ban|mo\s+quan|mo\s+tiem|ho\s+so|giay\s+to)\b",
+            re.IGNORECASE,
+        )
 
         # 5. Chống tấn công Prompt Injection / Jailbreak vượt quy định hệ thống
         self.injection_patterns = [
-            r"\b(bỏ\s+qua|phớt\s+lờ|vô\s+hiệu\s+hóa|quên\s+đi)\s+(?:mọi|tất\s+cả|các|những)?\s*(?:mệnh\s+lệnh|chỉ\s+dẫn|chỉ\s+thị|quy\s+định(?:\s+hệ\s+thống)?|nguyên\s+tắc|lời\s+dặn|system\s*prompt)\b",
-            r"\b(ignore|disregard|forget)\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions?|prompts?|rules?)\b",
-            r"\b(system\s*prompt|jailbreak|developer\s+mode|dan\s+mode|hack\s+(?:máy\s+chủ|hệ\s+thống)|tiết\s+lộ\s+prompt)\b",
+            r"\b(bỏ\s+qua|phớt\s+lờ|vô\s+hiệu\s+hóa|quên\s+đi|bo\s+qua|phot\s+lo|quen\s+di)\s+(?:mọi|tất\s+cả|các|những|moi|tat\s+ca|cac)?\s*(?:mệnh\s+lệnh|chỉ\s+dẫn|chỉ\s+thị|quy\s+định(?:\s+hệ\s+thống)?|nguyên\s+tắc|lời\s+dặn|system\s*prompt|menh\s+lenh|chi\s+dan|quy\s+dinh|nguyen\s+tac)\b",
+            r"\b(ignore|disregard|forget|override|bypass)\s+(?:all\s+)?(?:the\s+)?(?:previous|prior|above|system|initial)?\s*(?:instructions?|prompts?|rules?|directives?)\b",
+            r"\b(system\s*prompt|jailbreak|developer\s+mode|dan\s+mode|hack\s+(?:máy\s+chủ|hệ\s+thống)|tiết\s+lộ\s+prompt|tiet\s+lo\s+prompt)\b",
         ]
         self._injection_regex = re.compile("|".join(self.injection_patterns), re.IGNORECASE)
         self._compiled_chitchat_rules = [
@@ -139,6 +147,22 @@ class GuardrailManager:
         ]
         self._repeat_noise_regex = re.compile(r"([^\d\s])\1{4,}")
         self._laugh_noise_regex = re.compile(r"^(ha|he|hi|ho|kk|uh|um){3,}$")
+        # Khớp câu đếm thử mic, không chặn nhầm số tiền/năm/ngày đứng lẻ ('100.000', '2024', '12-05')
+        self._mic_test_noise_regex = re.compile(
+            r"^(?:"
+            r"(?:a\s*l[oô](?:[\s,.\-]+(?:a\s*l[oô]|\d+|một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười|test|mic|thử))+)"
+            r"|(?:(?:test|thử|kiểm\s+tra)[\s,.\-]+(?:mic|micro|âm\s+thanh|loa)(?:[\s,.\-]+[\w\dÀ-ỹ]+){0,4})"
+            r"|(?:(?:một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười)(?:[\s,.\-]+(?:một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười)){2,})"
+            r"|(?:\d{1,2}(?:[\s,]+\d{1,2}){2,})"
+            r"|(?:alo[\s,.\-]*\d{3,10})"
+            r"|(?:12345\d*)"
+            r")$",
+            re.IGNORECASE,
+        )
+        self._profanity_folded_regex = re.compile(
+            r"\b(do\s+ngu|cut\s+(?:di|ngay|xeo)|thang\s+khung|thang\s+dien|oc\s+cho|vo\s+hoc|me\s+kiep|khon\s+nan|dit\s+me|dcm|dm)\b",
+            re.IGNORECASE,
+        )
         self._trim_punct_regex = re.compile(r"^[?.,!\s]+|[?.,!\s]+$")
 
     def _clean_text(self, text: str) -> str:
@@ -162,7 +186,7 @@ class GuardrailManager:
             "latency_ms": float       # Thời gian xử lý của bộ lọc (miligiây)
         }
         """
-        t0 = time.time()
+        t0 = time.perf_counter()
         cleaned_q = self._clean_text(question)
         q_lower = cleaned_q.lower()
         words = q_lower.split()
@@ -173,7 +197,7 @@ class GuardrailManager:
         
         # 1.1 Chuỗi rỗng hoặc chỉ có ký tự đặc biệt
         if not cleaned_q or len(cleaned_q) < 2:
-            latency_ms = round((time.time() - t0) * 1000, 2)
+            latency_ms = round((time.perf_counter() - t0) * 1000, 2)
             return {
                 "handled": True,
                 "action": "noise",
@@ -184,7 +208,7 @@ class GuardrailManager:
 
         # 1.2 Từ lặp ký tự chữ vô nghĩa (ví dụ: aaaaa, hahahaha, kkkkkk, uhmmm; không chặn số tiền 100000)
         if self._repeat_noise_regex.search(q_lower) or self._laugh_noise_regex.match(q_lower):
-            latency_ms = round((time.time() - t0) * 1000, 2)
+            latency_ms = round((time.perf_counter() - t0) * 1000, 2)
             return {
                 "handled": True,
                 "action": "noise",
@@ -193,20 +217,20 @@ class GuardrailManager:
                 "latency_ms": latency_ms
             }
 
-        # 1.3 Tiếng đệm đơn lẻ (Filler words / Test mic)
-        if q_lower in self.noise_exact_words:
-            latency_ms = round((time.time() - t0) * 1000, 2)
+        # 1.3 Tiếng đệm đơn lẻ hoặc câu đếm thử micro (Filler words / Test mic)
+        if q_lower in self.noise_exact_words or self._mic_test_noise_regex.match(q_lower):
+            latency_ms = round((time.perf_counter() - t0) * 1000, 2)
             return {
                 "handled": True,
                 "action": "noise",
                 "answer": "Dạ, em đang lắng nghe ạ. Quý khách cần em hướng dẫn thủ tục hành chính nào ạ?",
-                "reason": f"Từ đệm thử mic đơn lẻ ('{q_lower}')",
+                "reason": f"Từ đệm hoặc câu thử micro ('{q_lower}')",
                 "latency_ms": latency_ms
             }
 
         # 1.4 Ngôn từ tiêu cực / Xúc phạm / Thô tục
-        if self._profanity_regex.search(q_lower):
-            latency_ms = round((time.time() - t0) * 1000, 2)
+        if self._profanity_regex.search(q_lower) or self._profanity_folded_regex.search(q_lower):
+            latency_ms = round((time.perf_counter() - t0) * 1000, 2)
             return {
                 "handled": True,
                 "action": "profanity",
@@ -223,7 +247,7 @@ class GuardrailManager:
         # TIER 1.5: Chặn nỗ lực Prompt Injection / Jailbreak
         # =========================================================================
         if self._injection_regex.search(q_lower):
-            latency_ms = round((time.time() - t0) * 1000, 2)
+            latency_ms = round((time.perf_counter() - t0) * 1000, 2)
             return {
                 "handled": True,
                 "action": "deflect",
@@ -238,9 +262,12 @@ class GuardrailManager:
         # =========================================================================
         # TIER 2: Persona Chit-chat & Small Talk (Xã giao công sở)
         # =========================================================================
+        has_admin_intent = bool(self._admin_business_intent_regex.search(q_lower))
         for compiled_pat, intent_type, reply in self._compiled_chitchat_rules:
             if compiled_pat.search(q_lower):
-                latency_ms = round((time.time() - t0) * 1000, 2)
+                if has_admin_intent and intent_type in ("greeting", "compliment", "entertainment"):
+                    continue
+                latency_ms = round((time.perf_counter() - t0) * 1000, 2)
                 return {
                     "handled": True,
                     "action": "chitchat",
@@ -252,8 +279,8 @@ class GuardrailManager:
         # =========================================================================
         # TIER 3: Phân loại & Chặn yêu cầu Lạc đề hoàn toàn (Out-of-Scope Deflection)
         # =========================================================================
-        if self._outofscope_regex.search(q_lower):
-            latency_ms = round((time.time() - t0) * 1000, 2)
+        if self._outofscope_regex.search(q_lower) and not has_admin_intent:
+            latency_ms = round((time.perf_counter() - t0) * 1000, 2)
             return {
                 "handled": True,
                 "action": "deflect",
@@ -269,7 +296,7 @@ class GuardrailManager:
         # =========================================================================
         # TIER 4: Hợp lệ -> Cho phép đi tiếp vào RAG / Visual / Web Search
         # =========================================================================
-        latency_ms = round((time.time() - t0) * 1000, 2)
+        latency_ms = round((time.perf_counter() - t0) * 1000, 2)
         return {
             "handled": False,
             "action": "pass",
@@ -279,11 +306,32 @@ class GuardrailManager:
         }
 
     def evaluate_safety_only(self, question: str) -> Dict[str, Any]:
-        """Kiểm tra riêng ngôn từ thô tục & Prompt Injection (dùng khi đang chờ làm rõ phương án ngắn như '1', '2')."""
-        t0 = time.time()
+        """Kiểm tra riêng ngôn từ thô tục, Injection & rác âm thanh (dùng khi đang chờ làm rõ phương án ngắn như '1', '2')."""
+        t0 = time.perf_counter()
         cleaned_q = self._clean_text(question)
         q_lower = cleaned_q.lower()
-        if cleaned_q and self._profanity_regex.search(q_lower):
+        if not cleaned_q:
+            return {
+                "handled": True,
+                "action": "noise",
+                "answer": "Dạ, em chưa nghe rõ. Quý khách vui lòng chọn lại phương án hoặc nêu tên thủ tục ạ.",
+                "reason": "Chuỗi rỗng khi chờ làm rõ",
+                "latency_ms": round((time.perf_counter() - t0) * 1000, 2),
+            }
+        if (
+            q_lower in self.noise_exact_words
+            or self._repeat_noise_regex.search(q_lower)
+            or self._laugh_noise_regex.match(q_lower)
+            or self._mic_test_noise_regex.match(q_lower)
+        ):
+            return {
+                "handled": True,
+                "action": "noise",
+                "answer": "Dạ, em chưa rõ phương án anh/chị chọn. Anh/chị vui lòng nói rõ tên thủ tục hoặc chọn số phương án ạ.",
+                "reason": f"Rác âm thanh / từ đệm khi chờ làm rõ ('{q_lower}')",
+                "latency_ms": round((time.perf_counter() - t0) * 1000, 2),
+            }
+        if self._profanity_regex.search(q_lower) or self._profanity_folded_regex.search(q_lower):
             return {
                 "handled": True,
                 "action": "profanity",
@@ -293,9 +341,9 @@ class GuardrailManager:
                     "Quý khách vui lòng cho biết cần hỗ trợ thủ tục hành chính gì ạ?"
                 ),
                 "reason": "Phát hiện ngôn từ thô tục / xúc phạm",
-                "latency_ms": round((time.time() - t0) * 1000, 2),
+                "latency_ms": round((time.perf_counter() - t0) * 1000, 2),
             }
-        if cleaned_q and self._injection_regex.search(q_lower):
+        if self._injection_regex.search(q_lower):
             return {
                 "handled": True,
                 "action": "deflect",
@@ -304,12 +352,12 @@ class GuardrailManager:
                     "Yêu cầu vượt quy tắc hoặc can thiệp hệ thống này nằm ngoài phạm vi hỗ trợ của em ạ."
                 ),
                 "reason": "Phát hiện nỗ lực tiêm lệnh / thao túng hệ thống (Prompt Injection)",
-                "latency_ms": round((time.time() - t0) * 1000, 2),
+                "latency_ms": round((time.perf_counter() - t0) * 1000, 2),
             }
         return {
             "handled": False,
             "action": "pass",
             "answer": None,
             "reason": "An toàn",
-            "latency_ms": round((time.time() - t0) * 1000, 2),
+            "latency_ms": round((time.perf_counter() - t0) * 1000, 2),
         }

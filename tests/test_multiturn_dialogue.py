@@ -8,6 +8,7 @@ Kiểm tra:
   5. Tự động dọn dẹp (Session Auto-Flush) khi người dân rời đi.
 """
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -26,7 +27,16 @@ from src.rag.dialogue_manager import (
 class TestMultiTurnDialogue(unittest.TestCase):
 
     def setUp(self):
-        self.mgr = DialogueSessionManager(max_history_turns=3, session_timeout_sec=60.0)
+        self._tmp_dir = tempfile.TemporaryDirectory(prefix="test_multiturn_")
+        self.mgr = DialogueSessionManager(
+            max_history_turns=3,
+            session_timeout_sec=60.0,
+            db_path=Path(self._tmp_dir.name) / "sessions.sqlite3",
+        )
+
+    def tearDown(self):
+        self.mgr.close()
+        self._tmp_dir.cleanup()
 
     def test_1_sliding_window_turns(self):
         """Kiểm tra cửa sổ trượt chỉ lưu đúng max_history_turns lượt gần nhất."""

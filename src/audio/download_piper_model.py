@@ -3,17 +3,21 @@ Script Tải Mô hình Giọng nói Tiếng Việt Piper ONNX (vi_VN-vais1000-me
 từ Hugging Face về thư mục `data/models/piper/`.
 Sử dụng cho Kiến trúc Hybrid Dual-Engine TTS (Chạy Offline hoàn toàn).
 """
+import io
+import shutil
 import sys
 import os
 import urllib.request
 from pathlib import Path
 
-# Đảm bảo UTF-8 console trên Windows
-if sys.stdout.encoding != 'utf-8':
+# Đảm bảo UTF-8 console trên Windows (an toàn khi headless)
+if getattr(sys.stdout, "encoding", None) != "utf-8":
     try:
-        sys.stdout.reconfigure(encoding='utf-8')
-        sys.stderr.reconfigure(encoding='utf-8')
-    except AttributeError:
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8")
+        if hasattr(sys.stderr, "reconfigure"):
+            sys.stderr.reconfigure(encoding="utf-8")
+    except (AttributeError, ValueError, io.UnsupportedOperation, OSError):
         pass
 
 PROTOTYPE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -24,16 +28,6 @@ FILES = [
     ("vi_VN-vais1000-medium.onnx", f"{BASE_URL}/vi_VN-vais1000-medium.onnx"),
     ("vi_VN-vais1000-medium.onnx.json", f"{BASE_URL}/vi_VN-vais1000-medium.onnx.json"),
 ]
-
-
-def download_progress(block_num, block_size, total_size):
-    downloaded = block_num * block_size
-    if total_size > 0:
-        percent = min(100.0, downloaded * 100.0 / total_size)
-        mb = downloaded / (1024 * 1024)
-        total_mb = total_size / (1024 * 1024)
-        sys.stdout.write(f"\r[*] Đang tải: {mb:.1f}/{total_mb:.1f} MB ({percent:.1f}%)")
-        sys.stdout.flush()
 
 
 def download_piper_models(force: bool = False):
@@ -51,14 +45,19 @@ def download_piper_models(force: bool = False):
 
         print(f"\n[+] Đang tải từ: {url}")
         print(f"    Lưu vào: {dest_path}")
+        tmp_path = dest_path.with_name(f"{dest_path.name}.tmp")
         try:
-            urllib.request.urlretrieve(url, str(dest_path), reporthook=download_progress)
+            with urllib.request.urlopen(url, timeout=60) as resp, open(tmp_path, "wb") as out_f:
+                shutil.copyfileobj(resp, out_f, length=65536)
+            if tmp_path.stat().st_size <= 50:
+                raise IOError("Tệp tải về quá nhỏ hoặc rỗng")
+            tmp_path.replace(dest_path)
             print(f"\n[SUCCESS] Đã tải xong: {filename}")
         except Exception as e:
             print(f"\n[!] Lỗi khi tải {filename}: {e}")
-            if dest_path.exists():
+            if tmp_path.exists():
                 try:
-                    dest_path.unlink()
+                    tmp_path.unlink()
                 except Exception:
                     pass
             return False

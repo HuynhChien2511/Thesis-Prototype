@@ -14,4 +14,4 @@ twist_mux:
       estop:
         topic: estop_lock
         timeout: 0.0
-        priority: 50
+        priority: 150

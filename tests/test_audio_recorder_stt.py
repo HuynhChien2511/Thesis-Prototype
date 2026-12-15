@@ -99,7 +99,7 @@ class TestAudioRecorderAndSTT(unittest.TestCase):
             self.assertIn("Làm căn cước", res["text"])
 
     def test_7_stt_admin_initial_prompt_injection(self):
-        """7. Kiểm tra từ khóa hành chính công được truyền vào initial_prompt của Whisper."""
+        """7. Kiểm tra từ khóa hành chính công được truyền qua hotwords (không dùng initial_prompt dễ lặp vòng)."""
         with patch.object(SpeechToText, "_load_model"):
             stt = SpeechToText()
             stt.model = MagicMock()
@@ -109,10 +109,11 @@ class TestAudioRecorderAndSTT(unittest.TestCase):
             stt.transcribe(dummy_audio)
 
             _, kwargs = stt.model.transcribe.call_args
-            prompt = kwargs.get("initial_prompt", "")
-            self.assertIn("căn cước", prompt)
-            self.assertIn("VNeID", prompt)
-            self.assertIn("UBND", prompt)
+            hotwords = kwargs.get("hotwords", "")
+            self.assertIn("căn cước", hotwords)
+            self.assertIn("VNeID", hotwords)
+            self.assertIn("phòng một cửa", hotwords)
+            self.assertNotIn("initial_prompt", kwargs)
 
     def test_8_stt_capitalization_and_ellipsis_cleanup(self):
         """8. Kiểm tra văn bản sau giải mã được viết hoa chữ đầu và xóa dấu chấm lửng rác."""
@@ -291,15 +292,19 @@ class TestAudioRecorderAndSTT(unittest.TestCase):
             self.assertEqual(kw_small.get("beam_size"), 3)
             self.assertFalse(kw_small.get("condition_on_previous_text"))
             self.assertTrue(kw_small.get("without_timestamps"))
-            self.assertIn("bàn hướng dẫn", kw_small.get("initial_prompt", ""))
+            self.assertIn("bàn hướng dẫn", kw_small.get("hotwords", ""))
+            self.assertNotIn("initial_prompt", kw_small)
+            self.assertGreater(kw_small.get("repetition_penalty", 1.0), 1.0)
+            self.assertGreaterEqual(kw_small.get("no_repeat_ngram_size", 0), 3)
 
-            # Trên medium vẫn giữ without_timestamps=False để tránh cắt cụt câu ngắn
-            stt_med = SpeechToText(model_name="medium", beam_size=3)
+            # Trên medium cũng bật without_timestamps=True khi beam_size <= 3 để tăng tốc và tránh lặp vòng khoảng lặng
+            stt_med = SpeechToText(model_name="medium", beam_size=2)
             stt_med.model = MagicMock()
             stt_med.model.transcribe.return_value = ([], MagicMock(language="vi", language_probability=0.99, duration=1.0))
             stt_med.transcribe(np.ones(16000, dtype=np.float32) * 0.2)
             _, kw_med = stt_med.model.transcribe.call_args
-            self.assertFalse(kw_med.get("without_timestamps"))
+            self.assertTrue(kw_med.get("without_timestamps"))
+            self.assertTrue(kw_med.get("vad_filter"))
 
     def test_16_stt_fast_wav_decoder(self):
         """16. Kiểm tra giải mã WAV PCM thuần sang 16kHz float32 không lỗi."""
@@ -355,6 +360,41 @@ class TestAudioRecorderAndSTT(unittest.TestCase):
         # Tổng mẫu trước pad phải bị cắt bớt đáng kể so với 31*800 = 24800 (chỉ còn ~12 chunk + 9600 pad)
         self.assertGreater(len(audio), 9600 + 3200)
         self.assertLess(len(audio), 9600 + 16000)
+
+    def test_18_recorder_trims_excess_leading_silence(self):
+        """18. Kiểm tra record_until_event() cắt bớt khoảng lặng dài ở đầu trước khi cất tiếng nói."""
+        import threading
+
+        stop_ev = threading.Event()
+        # 40 chunk im lặng ở đầu (2.0s) + 4 chunk giọng nói (0.2s) + 6 chunk đuôi (0.3s)
+        chunks = (
+            [np.zeros((800, 1), dtype=np.float32)] * 40
+            + [np.ones((800, 1), dtype=np.float32) * 0.2] * 4
+            + [np.zeros((800, 1), dtype=np.float32)] * 6
+        )
+        idx = {"i": 0}
+
+        class _FakeLeadStream:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, n):
+                i = idx["i"]
+                idx["i"] += 1
+                if i >= len(chunks) - 1:
+                    stop_ev.set()
+                return chunks[min(i, len(chunks) - 1)][:n], False
+
+        with patch("src.audio.recorder.sd.InputStream", return_value=_FakeLeadStream()), \
+             patch("src.audio.recorder.AudioRecorder.save_wav"):
+            audio = self.recorder.record_until_event(stop_ev, silence_duration=5.0, max_duration=5.0)
+
+        # 40*800=32000 đầu phải bị cắt bớt còn <= 5 chunk (4000) + 4 chunk speech + 5 chunk tail + 9600 pad
+        self.assertGreater(len(audio), 9600 + 3200)
+        self.assertLess(len(audio), 9600 + 14000)
 
 
 if __name__ == "__main__":

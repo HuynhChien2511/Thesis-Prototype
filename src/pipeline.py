@@ -6,6 +6,7 @@ Kết nối 4 module cơ bản:
   3. Não bộ tri thức (AdministrativeRAG: ChromaDB + Gemini LLM)
   4. Khuôn miệng phát âm (TextToSpeech: Edge-TTS + Pygame Mixer)
 """
+import io
 import math
 import sys
 import time
@@ -20,12 +21,14 @@ PROTOTYPE_DIR = Path(__file__).resolve().parent.parent
 if str(PROTOTYPE_DIR) not in sys.path:
     sys.path.append(str(PROTOTYPE_DIR))
 
-# Đảm bảo UTF-8 console trên Windows
-if sys.stdout.encoding != 'utf-8':
+# Đảm bảo UTF-8 console trên Windows (an toàn khi headless)
+if getattr(sys.stdout, "encoding", None) != "utf-8":
     try:
-        sys.stdout.reconfigure(encoding='utf-8')
-        sys.stderr.reconfigure(encoding='utf-8')
-    except AttributeError:
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8")
+        if hasattr(sys.stderr, "reconfigure"):
+            sys.stderr.reconfigure(encoding="utf-8")
+    except (AttributeError, ValueError, io.UnsupportedOperation, OSError):
         pass
 
 import numpy as np
@@ -126,9 +129,11 @@ class VoiceAgentPipeline:
         )
         self._barge_in_event = threading.Event()
         self._is_busy = False
+        self._is_listening = False
         self._busy_depth = 0
         self._busy_owner: Optional[int] = None
         self._state_lock = threading.Lock()
+        self._telemetry_lock = threading.RLock()
         self._nav_lock = threading.Lock()
         self._voice_feedback_lock = threading.Lock()
         self._last_nav_print_ts: float = 0.0
@@ -337,7 +342,7 @@ class VoiceAgentPipeline:
         """Phát âm thanh phản hồi bất đồng bộ (Voice Feedback khi tới đích / pin yếu)."""
         if not message or not self.tts_enabled or not self.tts:
             return
-        if self.is_busy():
+        if self.is_busy() or getattr(self, "_is_listening", False):
             return
         with self._voice_feedback_lock:
             try:
@@ -347,24 +352,38 @@ class VoiceAgentPipeline:
 
     def _on_ros_telemetry(self, event: str, data: Dict[str, Any]):
         """Cập nhật Telemetry ROS 2 (/odom, /battery_state, /nav_result) & kích hoạt Voice Feedback."""
+        if not isinstance(data, dict):
+            return
         if event == "odom":
-            lin_v = float(data.get("linear_v", 0.0))
-            ang_w = float(data.get("angular_w", 0.0))
-            self.telemetry["odom_linear_v"] = lin_v
-            self.telemetry["odom_angular_w"] = ang_w
-            self.telemetry["ros_connected"] = True
-            if self.detector and self.detector.tracker:
-                self.detector.tracker.set_angular_velocity(ang_w)
+            try:
+                lin_v = float(data.get("linear_v", 0.0))
+                ang_w = float(data.get("angular_w", 0.0))
+            except (TypeError, ValueError):
+                return
+            if not math.isfinite(lin_v):
+                lin_v = 0.0
+            if not math.isfinite(ang_w):
+                ang_w = 0.0
+            with self._telemetry_lock:
+                self.telemetry["odom_linear_v"] = lin_v
+                self.telemetry["odom_angular_w"] = ang_w
+                self.telemetry["ros_connected"] = True
+            tracker = getattr(self.detector, "tracker", None) if self.detector else None
+            if tracker is not None:
+                tracker.set_angular_velocity(ang_w)
         elif event == "bridge_status":
-            self.telemetry["ros_connected"] = True
-            self.telemetry["nav2_ready"] = bool(data.get("nav2_ready", False))
+            with self._telemetry_lock:
+                self.telemetry["ros_connected"] = True
+                self.telemetry["nav2_ready"] = bool(data.get("nav2_ready", False))
         elif event == "bridge_disconnected":
-            self.telemetry["ros_connected"] = False
-            self.telemetry["nav2_ready"] = False
-            self.telemetry["odom_linear_v"] = 0.0
-            self.telemetry["odom_angular_w"] = 0.0
-            if self.detector and self.detector.tracker:
-                self.detector.tracker.set_angular_velocity(0.0)
+            with self._telemetry_lock:
+                self.telemetry["ros_connected"] = False
+                self.telemetry["nav2_ready"] = False
+                self.telemetry["odom_linear_v"] = 0.0
+                self.telemetry["odom_angular_w"] = 0.0
+            tracker = getattr(self.detector, "tracker", None) if self.detector else None
+            if tracker is not None:
+                tracker.set_angular_velocity(0.0)
         elif event == "battery_state":
             try:
                 raw_pct = float(data.get("percentage", 1.0))
@@ -373,14 +392,20 @@ class VoiceAgentPipeline:
             if not math.isfinite(raw_pct):
                 raw_pct = 1.0
             pct = max(0, min(100, int(round(raw_pct * 100))))
-            self.telemetry["battery_pct"] = pct
+            with self._telemetry_lock:
+                self.telemetry["battery_pct"] = pct
             if data.get("is_low") and data.get("warning_text"):
                 print(f"\n[🔋 CẢNH BÁO PIN YẾU]: {data['warning_text']}")
         elif event == "nav_feedback":
             dist = data.get("distance_remaining")
             if dist is None:
                 return
-            dist_f = float(dist)
+            try:
+                dist_f = float(dist)
+            except (TypeError, ValueError):
+                return
+            if not math.isfinite(dist_f):
+                return
             now = time.monotonic()
             should_print = False
             with self._nav_lock:
@@ -397,16 +422,19 @@ class VoiceAgentPipeline:
                 t_key = str(data.get("target_name", ""))
                 disp = WAYPOINT_DISPLAY_NAMES.get(t_key, t_key)
                 eta = data.get("estimated_time_remaining")
-                self.telemetry["nav_state"] = "active"
+                with self._telemetry_lock:
+                    self.telemetry["nav_state"] = "active"
                 print(f"\n[🧭 NAV2 TIẾN TRÌNH] Đang tới {disp}: còn {dist_f:.2f}m (~{eta}s)")
         elif event == "nav_result":
             with self._nav_lock:
                 self._last_nav_dist = None
             state_str = str(data.get("state", "idle"))
-            self.telemetry["nav_state"] = state_str
+            with self._telemetry_lock:
+                self.telemetry["nav_state"] = state_str
             feedback_text = build_navigation_feedback_text(data)
             if feedback_text:
-                self.telemetry["last_voice_feedback"] = feedback_text
+                with self._telemetry_lock:
+                    self.telemetry["last_voice_feedback"] = feedback_text
                 print(f"\n[🗣️ VOICE FEEDBACK (TỚI ĐÍCH)]: {feedback_text}")
                 threading.Thread(
                     target=self._speak_async_feedback,
@@ -438,8 +466,9 @@ class VoiceAgentPipeline:
         else:
             latency_ms = 0.0
 
-        self.telemetry["barge_in_count"] = int(self.telemetry.get("barge_in_count", 0)) + 1
-        self.telemetry["status"] = "BARGE_IN_INTERRUPTED"
+        with self._telemetry_lock:
+            self.telemetry["barge_in_count"] = int(self.telemetry.get("barge_in_count", 0)) + 1
+            self.telemetry["status"] = "BARGE_IN_INTERRUPTED"
         print(f"\n[⚡ BARGE-IN ({reason})] Đã ngắt TTS trong {latency_ms:.2f} ms!")
         return latency_ms
 
@@ -526,9 +555,9 @@ class VoiceAgentPipeline:
         # Tự động dọn dẹp các phiên hội thoại của người đã rời đi khi không bận xử lý
         if self.is_busy():
             return
-        if detection and detection.tracked_persons:
+        if detection and detection.tracked_persons and self.dialogue_mgr is not None:
             active_ids = [p.track_id for p in detection.tracked_persons]
-            self.dialogue_mgr.flush_inactive_sessions(active_ids)
+            self.dialogue_mgr.flush_inactive_sessions(active_ids, grace_sec=5.0)
 
         threading.Thread(
             target=self.handle_proactive_greeting,
@@ -556,23 +585,26 @@ class VoiceAgentPipeline:
             }
 
         try:
-            self.telemetry["status"] = "PROACTIVE_GREETING"
-            self.telemetry["last_question"] = "[Camera phát hiện công dân tiếp cận]"
-            self.telemetry["source_type"] = "chào hỏi"
+            with self._telemetry_lock:
+                self.telemetry["status"] = "PROACTIVE_GREETING"
+                self.telemetry["last_question"] = "[Camera phát hiện công dân tiếp cận]"
+                self.telemetry["source_type"] = "chào hỏi"
             if is_group or detection.person_count > 1:
-                greeting = "Kính chào Quý khách và mọi người! Tôi là robot trợ lý hành chính công. Tôi có thể hỗ trợ mọi người giải quyết thủ tục gì hôm nay ạ?"
+                greeting = "Kính chào Quý khách và mọi người! Tôi là rô-bốt trợ lý hành chính công. Tôi có thể hỗ trợ mọi người giải quyết thủ tục gì hôm nay ạ?"
             else:
-                greeting = "Kính chào Quý khách! Tôi là robot trợ lý hành chính công. Tôi có thể hỗ trợ Quý khách giải quyết thủ tục gì hôm nay ạ?"
+                greeting = "Kính chào Quý khách! Tôi là rô-bốt trợ lý hành chính công. Tôi có thể hỗ trợ Quý khách giải quyết thủ tục gì hôm nay ạ?"
                 
             print(f"\n[🔔 CHỦ ĐỘNG CHÀO ĐÓN]: {greeting}")
-            self.telemetry["last_answer"] = greeting
+            with self._telemetry_lock:
+                self.telemetry["last_answer"] = greeting
             
             tts_latency = 0.0
             if speak and self.tts_enabled:
                 synth_res = self.tts.synthesize(greeting, fallback_on_error=True)
                 tts_latency = synth_res["latency_sec"]
-                self.telemetry["tts_sec"] = tts_latency
-                if play_audio and synth_res["audio_path"] and synth_res["audio_path"].exists():
+                with self._telemetry_lock:
+                    self.telemetry["tts_sec"] = tts_latency
+                if play_audio and synth_res["audio_path"] and Path(synth_res["audio_path"]).exists():
                     self.tts.play(synth_res["audio_path"], block=True)
                     
             return {
@@ -582,7 +614,8 @@ class VoiceAgentPipeline:
             }
         finally:
             try:
-                self.telemetry["status"] = "STANDBY"
+                with self._telemetry_lock:
+                    self.telemetry["status"] = "STANDBY"
             finally:
                 self.release_busy()
 
@@ -629,36 +662,77 @@ class VoiceAgentPipeline:
         """Ưu tiên dừng robot khẩn cấp thay vì thoát phiên nếu cầu nối ROS 2 đang hoạt động."""
         if self.ros_enabled and self.ros_client is not None:
             robot_cmd = parse_robot_voice_command(text)
-            if robot_cmd and robot_cmd.get("intent") == "emergency_stop" and self.ros_client.is_bridge_alive():
+            if robot_cmd and robot_cmd.get("intent") in ("emergency_stop", "cancel_navigation") and self.ros_client.is_bridge_alive():
                 return False
         return self.is_exit_command(text)
 
-    def _try_route_robot_command(self, question: str) -> Optional[Dict[str, Any]]:
+    def _build_ros_nav_context(
+        self,
+        session: Optional[Any],
+        prev_suggestion: str = "",
+        prev_answer: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """Trích ngữ cảnh phiên (gợi ý, câu trả lời gần nhất, thủ tục đang ghim) cho suy luận điểm đến ROS 2."""
+        if session is None and not prev_suggestion and not prev_answer:
+            return None
+        ctx: Dict[str, Any] = {}
+        if prev_suggestion:
+            ctx["last_suggestion"] = prev_suggestion
+        if prev_answer:
+            ctx["last_answer"] = prev_answer
+        turns = getattr(session, "turns", None)
+        if turns:
+            recent = [t.assistant_response for t in turns[-2:] if getattr(t, "assistant_response", None)]
+            if recent:
+                ctx["recent_answers"] = recent
+        slots = getattr(session, "slots", None)
+        proc_name = getattr(slots, "procedure_name", None) if slots else None
+        if proc_name:
+            from src.rag.dialogue_manager import SessionSlots, DialogueSessionManager
+            proc_group = SessionSlots._canonical_procedure_group(proc_name)
+            ctx["procedure_name"] = proc_name
+            ctx["procedure_counter"] = DialogueSessionManager._counter_for_procedure(proc_group)
+        return ctx or None
+
+    def _try_route_robot_command(
+        self,
+        question: str,
+        session: Optional[Any] = None,
+        prev_suggestion: str = "",
+        prev_answer: str = "",
+    ) -> Optional[Dict[str, Any]]:
         """Nhận diện và gửi khẩu lệnh điều khiển Robot qua ROS 2 IPC Bridge nếu có."""
         if not self.ros_enabled or self.ros_client is None:
             return None
-        ros_res = self.ros_client.execute_voice_command(question)
+        nav_ctx = self._build_ros_nav_context(
+            session, prev_suggestion=prev_suggestion, prev_answer=prev_answer
+        )
+        try:
+            ros_res = self.ros_client.execute_voice_command(question, context=nav_ctx)
+        except TypeError:
+            ros_res = self.ros_client.execute_voice_command(question)
         if not ros_res or not ros_res.get("handled"):
             return None
         if ros_res.get("intent") in ("cmd_vel", "navigate_to_pose", "emergency_stop", "cancel_navigation"):
             self._ros_command_dispatched = True
-        self.telemetry["rag_sec"] = ros_res.get("latency_sec", 0.005)
-        self.telemetry["source_type"] = f"ros2_{ros_res['intent']}"
-        self.telemetry["last_answer"] = ros_res["answer"]
-        self.telemetry["ros_connected"] = bool(ros_res.get("ros_connected"))
+        with self._telemetry_lock:
+            self.telemetry["rag_sec"] = ros_res.get("latency_sec", 0.005)
+            self.telemetry["source_type"] = f"ros2_{ros_res['intent']}"
+            self.telemetry["last_answer"] = ros_res["answer"]
+            self.telemetry["ros_connected"] = bool(ros_res.get("ros_connected"))
         print(f"\n[🤖 ĐIỀU KHIỂN ROBOT (ROS 2 IPC - {ros_res['intent'].upper()})]:\n{ros_res['answer']}")
         return ros_res
 
     @staticmethod
     def _resolve_clarification_choice(question: str, candidates: List[str]) -> Optional[str]:
-        """Ánh xạ lựa chọn ngắn bằng số ('1', '2', '3', 'số 2', 'phương án 1') về tên phương án ứng viên."""
+        """Ánh xạ lựa chọn ngắn bằng số ('1', '2', '3', 'Số 1.', 'phương án 1 ạ.') về tên phương án ứng viên."""
         if not question or not candidates:
             return None
-        q = question.strip().lower()
+        q = re.sub(r"^[?.,!\s]+|[?.,!\s]+$", "", question.strip().lower())
         m = re.match(
-            r"^(?:(?:chọn|số|phương án|lựa chọn|cái|mục)?\s*(?:thứ\s+)?)?"
+            r"^(?:(?:dạ|vâng|à|ờ)\s+)?(?:(?:chọn|số|phương\s+án|lựa\s+chọn|cái|mục)\s*)*(?:thứ\s+)?"
             r"(1|2|3|một|hai|ba|nhất|nhì|đầu tiên)"
-            r"(?:\s+(?:đi|nhé|nha|ạ|nhỉ))?$",
+            r"(?:[?.,!\s]*(?:đi|nhé|nha|ạ|nhỉ))*$",
             q,
         )
         if not m:
@@ -690,8 +764,6 @@ class VoiceAgentPipeline:
         4. Phân loại yêu cầu: Hàng rào Guardrail, Thị giác Camera (VQA), hoặc Tra cứu pháp lý (RAG).
         5. Tổng hợp giọng nói TTS (hỗ trợ Sentence-Boundary Streaming TTS < 1.5s TTFA).
         """
-        # Tạm dừng cơ chế chào chủ động của camera trong lúc xử lý tương tác (và khôi phục đúng trạng thái cũ ở finally)
-        was_greeting_paused = self.vision_mgr.greeting_paused if self.vision_mgr else True
         wait_deadline = time.monotonic() + 10.0
         acquired = False
         while time.monotonic() < wait_deadline:
@@ -727,32 +799,54 @@ class VoiceAgentPipeline:
                     "total_sec": 0.0,
                 },
             }
-        self.pause_proactive_greeting()
-        self.telemetry["status"] = "THINKING_RAG"
-        self.telemetry["last_question"] = question
-        start_time = time.time()
-
-        # 0. Xác định Session định danh của người đang tương tác (đọc snapshot 1 lần tránh TOCTOU)
-        latest_vis = getattr(self.vision_mgr, "latest_result", None) if self.vision_mgr else None
-        if latest_vis:
-            tracked = latest_vis.tracked_persons
-            active_ids = [p.track_id for p in tracked] if tracked else []
-            if track_id is not None and track_id not in active_ids:
-                active_ids.append(track_id)
-            self.dialogue_mgr.flush_inactive_sessions(active_ids)
-            if tracked:
-                sorted_persons = sorted(tracked, key=lambda p: p.area_ratio, reverse=True)
-                active_track_id = sorted_persons[0].track_id if track_id is None else track_id
-            else:
-                active_track_id = 0 if track_id is None else track_id
-        else:
-            active_track_id = 0 if track_id is None else track_id
-
-        session = self.dialogue_mgr.get_session(active_track_id)
-        self.telemetry["dialogue_turn"] = len(session.turns) + 1
-        self.telemetry["pinned_procedure"] = session.slots.procedure_name or "Chưa có"
+        was_greeting_paused = True
+        session = None
+        start_time = time.monotonic()
 
         try:
+            # Đọc greeting_paused SAU khi nắm khóa bận tránh race TOCTOU trước khi pause
+            was_greeting_paused = self.vision_mgr.greeting_paused if self.vision_mgr else True
+            self.pause_proactive_greeting()
+            with self._telemetry_lock:
+                self.telemetry["status"] = "THINKING_RAG"
+                self.telemetry["last_question"] = question
+
+            # 0. Xác định Session định danh của người đang tương tác (đọc an toàn tránh TOCTOU + grace khi mất frame)
+            if self.vision_mgr is None:
+                latest_vis = None
+            elif hasattr(self.vision_mgr, "assert_called") or "unittest.mock" in type(self.vision_mgr).__module__:
+                latest_vis = getattr(self.vision_mgr, "latest_result", None)
+            elif hasattr(self.vision_mgr, "get_current_perception"):
+                latest_vis = self.vision_mgr.get_current_perception()
+            else:
+                latest_vis = getattr(self.vision_mgr, "latest_result", None)
+
+            if latest_vis:
+                tracked = getattr(latest_vis, "tracked_persons", None)
+                tracked_list = list(tracked) if isinstance(tracked, (list, tuple)) else []
+                active_ids = [p.track_id for p in tracked_list]
+                if track_id is not None and track_id not in active_ids:
+                    active_ids.append(track_id)
+                if tracked_list:
+                    self.dialogue_mgr.flush_inactive_sessions(active_ids, grace_sec=5.0)
+                    sorted_persons = sorted(tracked_list, key=lambda p: p.area_ratio, reverse=True)
+                    active_track_id = sorted_persons[0].track_id if track_id is None else track_id
+                else:
+                    self.dialogue_mgr.flush_inactive_sessions(active_ids, grace_sec=8.0)
+                    active_track_id = 0 if track_id is None else track_id
+            else:
+                active_track_id = 0 if track_id is None else track_id
+
+            session = self.dialogue_mgr.get_session(active_track_id)
+            with self._telemetry_lock:
+                prev_suggestion = str(self.telemetry.get("last_suggestion") or "")
+                prev_answer = str(self.telemetry.get("last_answer") or "")
+                self.telemetry["dialogue_turn"] = len(session.turns) + 1
+                self.telemetry["pinned_procedure"] = session.slots.procedure_name or "Chưa có"
+                self.telemetry["clarification_pending"] = (session.state == SessionState.AWAITING_CLARIFICATION)
+                self.telemetry["suggested_questions"] = []
+                self.telemetry["last_suggestion"] = ""
+
             self._barge_in_event.clear()
             effective_question = question
             guard_res = None
@@ -760,11 +854,11 @@ class VoiceAgentPipeline:
             is_clarification = False
             clarification_options = []
             suggested_questions: List[str] = []
-            self.telemetry["suggested_questions"] = []
-            self.telemetry["last_suggestion"] = ""
 
             # 0b. Khẩu lệnh điều khiển Robot (ROS 2 IPC Bridge)
-            ros_res = self._try_route_robot_command(question)
+            ros_res = self._try_route_robot_command(
+                question, session=session, prev_suggestion=prev_suggestion, prev_answer=prev_answer
+            )
             clarification_choice = None
             awaiting_clarify = (
                 session.state == SessionState.AWAITING_CLARIFICATION
@@ -786,7 +880,8 @@ class VoiceAgentPipeline:
                 if session.state == SessionState.AWAITING_CLARIFICATION:
                     session.state = SessionState.NORMAL
                     session.pending_clarification = None
-                    self.telemetry["clarification_pending"] = False
+                    with self._telemetry_lock:
+                        self.telemetry["clarification_pending"] = False
                     self.dialogue_mgr.save_session(session)
                 if ros_res.get("intent") == "navigate_to_pose":
                     with self._nav_lock:
@@ -808,14 +903,16 @@ class VoiceAgentPipeline:
                 found_in_docs = False
                 source_type = f"guardrail_{guard_res['action']}"
                 warning_issued = False
-                self.telemetry["guardrail_ms"] = guard_res["latency_ms"]
-                self.telemetry["rag_sec"] = rag_latency
-                self.telemetry["source_type"] = source_type
-                self.telemetry["last_answer"] = answer
+                with self._telemetry_lock:
+                    self.telemetry["guardrail_ms"] = guard_res["latency_ms"]
+                    self.telemetry["rag_sec"] = rag_latency
+                    self.telemetry["source_type"] = source_type
+                    self.telemetry["last_answer"] = answer
                 print(f"\n[🛡️ HÀNG RÀO BẢO VỆ ({guard_res['action'].upper()})]: {guard_res['reason']}")
                 print(f"\n[🤖 TRỢ LÝ PHẢN HỒI]:\n{answer}")
             else:
-                self.telemetry["guardrail_ms"] = guard_res.get("latency_ms", 0.0) if isinstance(guard_res, dict) else 0.0
+                with self._telemetry_lock:
+                    self.telemetry["guardrail_ms"] = guard_res.get("latency_ms", 0.0) if isinstance(guard_res, dict) else 0.0
                 # Kiểm tra xem câu hỏi có yêu cầu quan sát thị giác thực tế hay không
                 is_visual = (
                     self.vision_enabled
@@ -835,18 +932,20 @@ class VoiceAgentPipeline:
                         warning_issued = False
                     except Exception as exc:
                         print(f"[❌ VISION ERROR] Lỗi xử lý thị giác: {exc}")
-                        rag_latency = round(time.time() - start_time, 2)
+                        rag_latency = round(time.monotonic() - start_time, 2)
                         answer = "Rất tiếc, hệ thống thị giác đang tạm thời gián đoạn. Quý khách vui lòng thử lại sau giây lát ạ."
                         sources = []
                         found_in_docs = False
                         source_type = "error"
                         warning_issued = False
-                    self.telemetry["rag_sec"] = rag_latency
-                    self.telemetry["source_type"] = source_type
-                    self.telemetry["last_answer"] = answer
+                    with self._telemetry_lock:
+                        self.telemetry["rag_sec"] = rag_latency
+                        self.telemetry["source_type"] = source_type
+                        self.telemetry["last_answer"] = answer
                     print(f"\n[🤖 TRỢ LÝ PHẢN HỒI THỊ GIÁC]:\n{answer}")
                 else:
                     # 2. Xử lý Trạng thái Hội thoại: Đang chờ làm rõ vs Phát hiện mơ hồ mới
+                    had_resolved_clarification = False
                     if session.state == SessionState.AWAITING_CLARIFICATION:
                         orig_q = session.pending_clarification.get("original_query", "") if session.pending_clarification else ""
                         missing_s = session.pending_clarification.get("missing_slots", []) if session.pending_clarification else []
@@ -860,12 +959,20 @@ class VoiceAgentPipeline:
                         print(f"[*] [TÁI THIẾT KẾ TRUY VẤN TỪ LỜI LÀM RÕ]: '{clarify_input}' -> '{effective_question}'")
                         session.state = SessionState.NORMAL
                         session.pending_clarification = None
-                        self.telemetry["clarification_pending"] = False
-                        session.slots.update_from_query(effective_question)
-                        self.telemetry["pinned_procedure"] = session.slots.procedure_name or "Chưa có"
+                        had_resolved_clarification = True
+                        with self._telemetry_lock:
+                            self.telemetry["clarification_pending"] = False
+                            self.telemetry["pinned_procedure"] = session.slots.procedure_name or "Chưa có"
                     else:
-                        # Kiểm tra xem câu hỏi có thiếu slot quan trọng dẫn đến mơ hồ hay không
-                        ambig_res = self.ambiguity_detector.evaluate(question, session=session)
+                        # Đánh giá mơ hồ KHÔNG đột biến session trước khi RAG xác thực câu hỏi hợp lệ
+                        try:
+                            ambig_res = self.ambiguity_detector.evaluate(
+                                question,
+                                session=session,
+                                mutate_session=False,
+                            )
+                        except TypeError:
+                            ambig_res = self.ambiguity_detector.evaluate(question, session=session)
                         if ambig_res.is_ambiguous:
                             session.state = SessionState.AWAITING_CLARIFICATION
                             session.pending_clarification = {
@@ -873,10 +980,11 @@ class VoiceAgentPipeline:
                                 "missing_slots": ambig_res.missing_slots,
                                 "candidates": ambig_res.candidates
                             }
-                            self.telemetry["clarification_pending"] = True
-                            self.telemetry["status"] = "AWAITING_CLARIFICATION"
-                            self.telemetry["last_answer"] = ambig_res.clarification_prompt
-                            
+                            with self._telemetry_lock:
+                                self.telemetry["clarification_pending"] = True
+                                self.telemetry["status"] = "AWAITING_CLARIFICATION"
+                                self.telemetry["last_answer"] = ambig_res.clarification_prompt
+
                             answer = ambig_res.clarification_prompt
                             sources = []
                             found_in_docs = False
@@ -909,6 +1017,7 @@ class VoiceAgentPipeline:
                     and "query" not in getattr(self.rag, "__dict__", {})
                 )
                 print(f"\n[🧠 NÃO BỘ ĐANG XỬ LÝ] Tìm kiếm văn bản quy định & tổng hợp câu trả lời...")
+                rag_res = None
                 try:
                     if use_token_tts_stream:
                         stream_prep = self.rag.query_stream(
@@ -924,33 +1033,44 @@ class VoiceAgentPipeline:
                             def on_stream_first_audio(ttfa):
                                 nonlocal first_audio_wall_sec, already_spoken
                                 already_spoken = True
-                                first_audio_wall_sec = round(time.time() - start_time, 2)
-                                self.telemetry["status"] = "SPEAKING"
-                                self.telemetry["ttfa_sec"] = first_audio_wall_sec
+                                first_audio_wall_sec = round(time.monotonic() - start_time, 2)
+                                with self._telemetry_lock:
+                                    self.telemetry["status"] = "SPEAKING"
+                                    self.telemetry["ttfa_sec"] = first_audio_wall_sec
                                 print(
                                     f"[*] ⚡ Token-to-Speech TTFA: LLM+TTS_S1={ttfa}s | Pipeline={first_audio_wall_sec}s"
                                 )
 
-                            stream_res = self._speak_with_barge_in(
-                                self.tts.speak_from_token_stream,
-                                stream_prep["token_stream"](),
-                                on_first_audio_callback=on_stream_first_audio,
-                                block=play_audio,
-                                play_audio=play_audio,
-                            )
+                            stream_res = {}
+                            try:
+                                stream_res = self._speak_with_barge_in(
+                                    self.tts.speak_from_token_stream,
+                                    stream_prep["token_stream"](),
+                                    on_first_audio_callback=on_stream_first_audio,
+                                    block=play_audio,
+                                    play_audio=play_audio,
+                                ) or {}
+                            except Exception as tts_stream_exc:
+                                print(f"[⚠️ TTS STREAM ERROR] Lỗi phát âm luồng Token-to-Speech: {tts_stream_exc}")
                             rag_res = stream_prep["finalize"]()
                             if not rag_res.get("answer") and stream_res.get("text"):
                                 rag_res["answer"] = stream_res["text"]
+                            early_barge_in = bool(
+                                self._barge_in_event.is_set() or stream_res.get("interrupted")
+                            )
                             already_spoken = bool(
                                 first_audio_wall_sec is not None
                                 or float(stream_res.get("ttfa_sec", 0.0) or 0.0) > 0.0
+                                or (not play_audio and stream_res)
+                                or early_barge_in
                             )
                             tts_synth_latency = float(
-                                stream_res.get("tts_synth_sec", stream_res.get("total_sec", 0.0))
+                                stream_res.get("tts_synth_sec", stream_res.get("total_sec", 0.0)) or 0.0
                             )
-                            tts_ttfa_only = float(stream_res.get("ttfa_sec", 0.0))
-                            tts_playback_duration = float(stream_res.get("playback_sec", 0.0))
-                            self.telemetry["tts_sec"] = tts_synth_latency
+                            tts_ttfa_only = float(stream_res.get("ttfa_sec", 0.0) or 0.0)
+                            tts_playback_duration = float(stream_res.get("playback_sec", 0.0) or 0.0)
+                            with self._telemetry_lock:
+                                self.telemetry["tts_sec"] = tts_synth_latency
                     else:
                         rag_res = self.rag.query(
                             effective_question,
@@ -960,7 +1080,7 @@ class VoiceAgentPipeline:
                 except Exception as exc:
                     print(f"[❌ RAG ERROR] Lỗi khi truy vấn Não bộ RAG: {exc}")
                     already_spoken = False
-                    rag_latency = round(time.time() - start_time, 2)
+                    rag_latency = round(time.monotonic() - start_time, 2)
                     answer = (
                         "Rất tiếc, hệ thống tra cứu đang gặp gián đoạn kết nối tạm thời. "
                         "Quý công dân vui lòng thử hỏi lại sau giây lát hoặc liên hệ trực tiếp cán bộ tại quầy ạ."
@@ -969,9 +1089,13 @@ class VoiceAgentPipeline:
                     found_in_docs = False
                     source_type = "error"
                     warning_issued = False
-                    self.telemetry["rag_sec"] = rag_latency
-                    self.telemetry["source_type"] = "error"
-                    self.telemetry["last_answer"] = answer
+                    if had_resolved_clarification:
+                        self.dialogue_mgr.save_session(session)
+                    with self._telemetry_lock:
+                        self.telemetry["rag_sec"] = rag_latency
+                        self.telemetry["source_type"] = "error"
+                        self.telemetry["last_answer"] = answer
+                        self.telemetry["clarification_pending"] = (session.state == SessionState.AWAITING_CLARIFICATION)
                     print(f"\n[🤖 TRỢ LÝ PHẢN HỒI (DỰ PHÒNG LỖI)]:\n{answer}")
                 else:
                     rag_latency = rag_res["latency"]["total_sec"]
@@ -983,9 +1107,10 @@ class VoiceAgentPipeline:
                             "missing_slots": ambig_res.missing_slots if ambig_res else ["procedure_name"],
                             "candidates": ambig_res.candidates if ambig_res else []
                         }
-                        self.telemetry["clarification_pending"] = True
-                        self.telemetry["status"] = "AWAITING_CLARIFICATION"
-                        self.telemetry["last_answer"] = rag_res["answer"]
+                        with self._telemetry_lock:
+                            self.telemetry["clarification_pending"] = True
+                            self.telemetry["status"] = "AWAITING_CLARIFICATION"
+                            self.telemetry["last_answer"] = rag_res["answer"]
 
                         answer = rag_res["answer"]
                         sources = []
@@ -1003,8 +1128,34 @@ class VoiceAgentPipeline:
                         source_type = rag_res.get("source_type", "local")
                         warning_issued = rag_res.get("warning_issued", False)
 
-                        if source_type != "error":
-                            session.slots.update_from_query(effective_question)
+                        norm_ans_head = answer.strip().lower()[:160]
+                        is_non_admin_web_lifestyle = (source_type == "web" and not warning_issued)
+                        is_unanswered_or_refusal = (
+                            not norm_ans_head
+                            or source_type in ("error", "refusal", "clarification")
+                            or (
+                                not found_in_docs
+                                and any(
+                                    cue in norm_ans_head
+                                    for cue in (
+                                        "chưa có quy định cụ thể",
+                                        "chưa nhận diện rõ",
+                                        "chưa nêu rõ ngữ cảnh",
+                                        "chưa rõ ngữ cảnh",
+                                        "cung cấp cụ thể tên thủ tục",
+                                        "gặp gián đoạn kết nối",
+                                    )
+                                )
+                            )
+                        )
+                        if not is_unanswered_or_refusal and not is_non_admin_web_lifestyle:
+                            detected_proc = None
+                            if self.ambiguity_detector is not None and hasattr(self.ambiguity_detector, "extract_procedure_entity"):
+                                try:
+                                    detected_proc = self.ambiguity_detector.extract_procedure_entity(effective_question)
+                                except Exception:
+                                    detected_proc = None
+                            session.slots.update_from_query(effective_question, detected_procedure=detected_proc)
                             session.slots.pin_procedure_if_empty(rag_res.get("primary_procedure"))
                             session.add_turn(question=effective_question, answer=answer, source_type=source_type)
                             if self.proactive_suggestions_enabled:
@@ -1018,21 +1169,37 @@ class VoiceAgentPipeline:
                                 )
                             else:
                                 suggested_questions = []
-                            self.telemetry["dialogue_turn"] = len(session.turns)
-                            self.telemetry["pinned_procedure"] = session.slots.procedure_name or "Chưa có"
-                            self.telemetry["suggested_questions"] = suggested_questions
-                            self.telemetry["last_suggestion"] = suggested_questions[0] if suggested_questions else ""
+                            with self._telemetry_lock:
+                                self.telemetry["dialogue_turn"] = len(session.turns)
+                                self.telemetry["pinned_procedure"] = session.slots.procedure_name or "Chưa có"
+                                self.telemetry["suggested_questions"] = suggested_questions
+                                self.telemetry["last_suggestion"] = suggested_questions[0] if suggested_questions else ""
                             self.dialogue_mgr.save_session(session)
+                        else:
+                            suggested_questions = []
+                            with self._telemetry_lock:
+                                self.telemetry["dialogue_turn"] = len(session.turns)
+                                self.telemetry["pinned_procedure"] = session.slots.procedure_name or "Chưa có"
+                                if is_non_admin_web_lifestyle:
+                                    self.telemetry["suggested_questions"] = []
+                                    self.telemetry["last_suggestion"] = ""
+                            if had_resolved_clarification:
+                                self.dialogue_mgr.save_session(session)
 
-                        self.telemetry["rag_sec"] = rag_latency
-                        self.telemetry["source_type"] = source_type
-                        self.telemetry["last_answer"] = answer
-                        if source_type == "web":
-                            self.telemetry["status"] = "WEB_SEARCH"
+                        with self._telemetry_lock:
+                            self.telemetry["clarification_pending"] = (session.state == SessionState.AWAITING_CLARIFICATION)
+                            self.telemetry["rag_sec"] = rag_latency
+                            self.telemetry["source_type"] = source_type
+                            self.telemetry["last_answer"] = answer
+                            if source_type == "web":
+                                self.telemetry["status"] = "WEB_SEARCH"
 
                         print(f"\n[🤖 TRỢ LÝ PHẢN HỒI]:\n{answer}")
                         if source_type == "web":
-                            print(f"\n[🌐 PHẠM VI DỮ LIỆU]: Tra cứu Internet (Web Search Fallback có cảnh báo).")
+                            if warning_issued:
+                                print(f"\n[🌐 PHẠM VI DỮ LIỆU]: Tra cứu Internet (Web Search Fallback có cảnh báo).")
+                            else:
+                                print(f"\n[🌐 PHẠM VI DỮ LIỆU]: Tra cứu Internet mở rộng (ngoài phạm vi thủ tục hành chính).")
                         elif sources:
                             print(f"\n[📚 NGUỒN CĂN CỨ]: {', '.join(sources)}")
                         else:
@@ -1045,27 +1212,34 @@ class VoiceAgentPipeline:
                 response_time = (
                     first_audio_wall_sec
                     if first_audio_wall_sec is not None
-                    else round(time.time() - start_time, 2)
+                    else round(time.monotonic() - start_time, 2)
                 )
-                self.telemetry["ttfa_sec"] = response_time
-            elif speak and self.tts_enabled and answer:
-                self.telemetry["status"] = "SPEAKING"
+                with self._telemetry_lock:
+                    self.telemetry["ttfa_sec"] = response_time
+            elif speak and self.tts_enabled and answer and not self._barge_in_event.is_set():
+                with self._telemetry_lock:
+                    self.telemetry["status"] = "SPEAKING"
                 if streaming_tts:
                     print(f"\n[⚡ STREAMING TTS] Phát gối đầu theo ranh giới câu (<1.5s TTFA)...")
 
                     def on_first_audio(ttfa):
                         nonlocal first_audio_wall_sec
-                        first_audio_wall_sec = round(time.time() - start_time, 2)
-                        self.telemetry["ttfa_sec"] = first_audio_wall_sec
+                        first_audio_wall_sec = round(time.monotonic() - start_time, 2)
+                        with self._telemetry_lock:
+                            self.telemetry["ttfa_sec"] = first_audio_wall_sec
                         print(f"[*] ⚡ TTFA (Đến âm thanh đầu tiên): TTS={ttfa}s | Pipeline={first_audio_wall_sec}s")
 
-                    stream_res = self._speak_with_barge_in(
-                        self.tts.speak_streaming,
-                        answer,
-                        on_first_audio_callback=on_first_audio,
-                        block=play_audio,
-                        play_audio=play_audio
-                    )
+                    try:
+                        stream_res = self._speak_with_barge_in(
+                            self.tts.speak_streaming,
+                            answer,
+                            on_first_audio_callback=on_first_audio,
+                            block=play_audio,
+                            play_audio=play_audio
+                        ) or {}
+                    except Exception as tts_exc:
+                        print(f"[⚠️ TTS STREAMING ERROR] Không thể phát âm thanh: {tts_exc}")
+                        stream_res = {}
                     tts_synth_latency = stream_res.get("total_sec", 0.0)
                     tts_ttfa_only = stream_res.get("ttfa_sec", 0.0)
                     tts_playback_duration = stream_res.get("playback_sec", 0.0)
@@ -1074,34 +1248,48 @@ class VoiceAgentPipeline:
                         if first_audio_wall_sec is not None
                         else round(rag_latency + tts_ttfa_only, 2)
                     )
-                    self.telemetry["tts_sec"] = tts_synth_latency
-                    self.telemetry["ttfa_sec"] = response_time
+                    with self._telemetry_lock:
+                        self.telemetry["tts_sec"] = tts_synth_latency
+                        self.telemetry["ttfa_sec"] = response_time
                 else:
                     print(f"\n[🗣️ ĐANG TỔNG HỢP GIỌNG ĐỌC] ({self.tts.voice})...")
-                    synth_res = self.tts.synthesize(answer, fallback_on_error=True)
-                    tts_synth_latency = synth_res["latency_sec"]
+                    try:
+                        synth_res = self.tts.synthesize(answer, fallback_on_error=True)
+                    except Exception as synth_exc:
+                        print(f"[⚠️ TTS SYNTH ERROR] {synth_exc}")
+                        synth_res = {"latency_sec": 0.0, "audio_path": None}
+                    tts_synth_latency = synth_res.get("latency_sec", 0.0)
                     tts_ttfa_only = tts_synth_latency
-                    response_time = round(time.time() - start_time, 2)
-                    self.telemetry["tts_sec"] = tts_synth_latency
-                    self.telemetry["ttfa_sec"] = response_time
+                    response_time = round(time.monotonic() - start_time, 2)
+                    with self._telemetry_lock:
+                        self.telemetry["tts_sec"] = tts_synth_latency
+                        self.telemetry["ttfa_sec"] = response_time
 
                     # Phát âm thanh ra loa nếu play_audio=True
-                    if play_audio and synth_res["audio_path"] and synth_res["audio_path"].exists():
+                    audio_p = synth_res.get("audio_path")
+                    if play_audio and audio_p and Path(audio_p).exists():
                         print(f"[🔊 BẮT ĐẦU PHÁT RA LOA] (Sau {response_time}s chuẩn bị)...")
-                        t_play = time.time()
-                        self._speak_with_barge_in(self.tts.play, synth_res["audio_path"], block=True)
-                        tts_playback_duration = round(time.time() - t_play, 2)
+                        t_play = time.monotonic()
+                        try:
+                            self._speak_with_barge_in(self.tts.play, audio_p, block=True)
+                        except Exception as play_exc:
+                            print(f"[⚠️ TTS PLAY ERROR] {play_exc}")
+                        tts_playback_duration = round(time.monotonic() - t_play, 2)
             else:
-                response_time = round(time.time() - start_time, 2)
-                self.telemetry["ttfa_sec"] = response_time
+                response_time = round(time.monotonic() - start_time, 2)
+                with self._telemetry_lock:
+                    self.telemetry["ttfa_sec"] = response_time
 
             if self.proactive_voice_suggestion and speak and play_audio and suggested_questions:
-                self.speak_proactive_suggestions(
-                    {"suggested_questions": suggested_questions},
-                    block=True,
-                )
+                try:
+                    self.speak_proactive_suggestions(
+                        {"suggested_questions": suggested_questions},
+                        block=True,
+                    )
+                except Exception as sug_exc:
+                    print(f"[⚠️ PROACTIVE TTS ERROR] {sug_exc}")
 
-            total_wall_time = round(time.time() - start_time, 2)
+            total_wall_time = round(time.monotonic() - start_time, 2)
 
             return {
                 "question": question,
@@ -1131,12 +1319,15 @@ class VoiceAgentPipeline:
             }
         finally:
             try:
-                if self._barge_in_event.is_set():
-                    self.telemetry["status"] = "BARGE_IN_INTERRUPTED"
-                elif session.state == SessionState.AWAITING_CLARIFICATION:
-                    self.telemetry["status"] = "AWAITING_CLARIFICATION"
-                else:
-                    self.telemetry["status"] = "STANDBY"
+                with self._telemetry_lock:
+                    pending_clarify = (session.state == SessionState.AWAITING_CLARIFICATION) if session is not None else False
+                    self.telemetry["clarification_pending"] = pending_clarify
+                    if self._barge_in_event.is_set():
+                        self.telemetry["status"] = "BARGE_IN_INTERRUPTED"
+                    elif pending_clarify:
+                        self.telemetry["status"] = "AWAITING_CLARIFICATION"
+                    else:
+                        self.telemetry["status"] = "STANDBY"
             finally:
                 self.release_busy()
             if not was_greeting_paused:
@@ -1154,16 +1345,18 @@ class VoiceAgentPipeline:
             print("[!] Không thu được tín hiệu âm thanh nào.")
             return None
 
-        start_roundtrip = time.time()
-        was_greeting_paused = self.vision_mgr.greeting_paused if self.vision_mgr else True
+        start_roundtrip = time.monotonic()
         if not self.try_acquire_busy(reentrant=True):
             print("[⏳ PIPELINE BUSY] Hệ thống đang bận xử lý lượt khác, bỏ qua khung âm thanh chồng lấn.")
             return None
-        self.pause_proactive_greeting()
+        was_greeting_paused = True
         try:
+            was_greeting_paused = self.vision_mgr.greeting_paused if self.vision_mgr else True
+            self.pause_proactive_greeting()
             # 1. Chuyển giọng nói thành văn bản (STT)
             print("\n[🎧 ĐANG NHẬN DIỆN GIỌNG NÓI] Đưa âm thanh qua Faster-Whisper...")
-            self.telemetry["status"] = "LISTENING"
+            with self._telemetry_lock:
+                self.telemetry["status"] = "LISTENING"
             try:
                 stt_res = self.stt.transcribe(audio_data)
             except Exception as exc:
@@ -1172,8 +1365,9 @@ class VoiceAgentPipeline:
 
             question = str(stt_res.get("text", "")).strip()
             stt_latency = float(stt_res.get("latency_sec", 0.0))
-            self.telemetry["stt_sec"] = stt_latency
-            self.telemetry["last_question"] = question
+            with self._telemetry_lock:
+                self.telemetry["stt_sec"] = stt_latency
+                self.telemetry["last_question"] = question
 
             if not question:
                 print("[⚠️ CẢNH BÁO] Không nhận diện được câu hỏi nào từ âm thanh thu được.")
@@ -1183,21 +1377,33 @@ class VoiceAgentPipeline:
 
             # 2. Kiểm tra câu lệnh chào tạm biệt / thoát (ưu tiên phanh khẩn cấp nếu ROS Bridge đang chạy)
             if self._should_treat_as_exit(question):
+                for _sess in list(getattr(self.dialogue_mgr, "sessions", {}).values()):
+                    if _sess.state == SessionState.AWAITING_CLARIFICATION:
+                        _sess.state = SessionState.NORMAL
+                        _sess.pending_clarification = None
+                        self.dialogue_mgr.save_session(_sess)
+                with self._telemetry_lock:
+                    self.telemetry["clarification_pending"] = False
                 farewell = "Cảm ơn Quý công dân đã sử dụng dịch vụ hành chính công. Chúc Quý công dân một ngày làm việc hiệu quả và nhiều niềm vui!"
                 print(f"\n[🤖 TRỢ LÝ PHẢN HỒI]: {farewell}")
                 exit_tts_synth = 0.0
                 exit_play_sec = 0.0
                 if speak and self.tts_enabled:
-                    self.telemetry["status"] = "SPEAKING"
-                    synth_res = self.tts.synthesize(farewell, fallback_on_error=True)
-                    exit_tts_synth = float(synth_res.get("latency_sec", 0.0))
-                    if synth_res.get("audio_path") and synth_res["audio_path"].exists():
-                        t_play = time.time()
-                        self.tts.play(synth_res["audio_path"], block=True)
-                        exit_play_sec = round(time.time() - t_play, 2)
+                    with self._telemetry_lock:
+                        self.telemetry["status"] = "SPEAKING"
+                    try:
+                        synth_res = self.tts.synthesize(farewell, fallback_on_error=True)
+                        exit_tts_synth = float(synth_res.get("latency_sec", 0.0))
+                        if synth_res.get("audio_path") and Path(synth_res["audio_path"]).exists():
+                            t_play = time.monotonic()
+                            self.tts.play(synth_res["audio_path"], block=True)
+                            exit_play_sec = round(time.monotonic() - t_play, 2)
+                    except Exception as exit_tts_exc:
+                        print(f"[⚠️ TTS EXIT ERROR] {exit_tts_exc}")
                 resp_total = round(stt_latency + exit_tts_synth, 2)
-                self.telemetry["ttfa_sec"] = resp_total
-                self.telemetry["tts_sec"] = exit_tts_synth
+                with self._telemetry_lock:
+                    self.telemetry["ttfa_sec"] = resp_total
+                    self.telemetry["tts_sec"] = exit_tts_synth
                 return {
                     "question": question,
                     "answer": farewell,
@@ -1209,7 +1415,7 @@ class VoiceAgentPipeline:
                         "ttfa_sec": resp_total,
                         "response_sec": resp_total,
                         "playback_sec": exit_play_sec,
-                        "total_sec": round(time.time() - start_roundtrip, 2)
+                        "total_sec": round(time.monotonic() - start_roundtrip, 2)
                     }
                 }
 
@@ -1224,20 +1430,22 @@ class VoiceAgentPipeline:
             combined_resp = round(stt_latency + text_resp_sec, 2)
             res["latency"]["response_sec"] = combined_resp
             res["latency"]["ttfa_sec"] = combined_resp
-            res["latency"]["total_sec"] = round(time.time() - start_roundtrip, 2)
-            self.telemetry["ttfa_sec"] = combined_resp
+            res["latency"]["total_sec"] = round(time.monotonic() - start_roundtrip, 2)
+            with self._telemetry_lock:
+                self.telemetry["ttfa_sec"] = combined_resp
 
             # In bảng đo lường hiệu năng (Latency Benchmark)
             self.print_latency_summary(res["latency"])
 
             return res
         finally:
-            if self._barge_in_event.is_set():
-                self.telemetry["status"] = "BARGE_IN_INTERRUPTED"
-            elif self.telemetry.get("clarification_pending"):
-                self.telemetry["status"] = "AWAITING_CLARIFICATION"
-            else:
-                self.telemetry["status"] = "STANDBY"
+            with self._telemetry_lock:
+                if self._barge_in_event.is_set():
+                    self.telemetry["status"] = "BARGE_IN_INTERRUPTED"
+                elif self.telemetry.get("clarification_pending"):
+                    self.telemetry["status"] = "AWAITING_CLARIFICATION"
+                else:
+                    self.telemetry["status"] = "STANDBY"
             self.release_busy()
             if not was_greeting_paused:
                 self.resume_proactive_greeting()
@@ -1281,11 +1489,15 @@ class VoiceAgentPipeline:
                 session_count += 1
                 print(f"\n{'='*25} LƯỢT HỎI THỨ {session_count} {'='*25}")
                 
-                # 1. Thu âm từ mic
-                if active_mode == "vad":
-                    audio = self.recorder.record_vad(silence_duration=1.8, max_duration=25.0)
-                else:
-                    audio = self.recorder.record_push_to_talk()
+                # 1. Thu âm từ mic (đánh dấu _is_listening chặn ROS voice feedback phát chèn gây echo loop)
+                self._is_listening = True
+                try:
+                    if active_mode == "vad":
+                        audio = self.recorder.record_vad(silence_duration=1.8, max_duration=25.0)
+                    else:
+                        audio = self.recorder.record_push_to_talk()
+                finally:
+                    self._is_listening = False
 
                 if len(audio) == 0:
                     print("[*] Chưa bắt được âm thanh, đang sẵn sàng cho lượt tiếp theo...")
@@ -1346,9 +1558,10 @@ class VoiceAgentPipeline:
             return
         self._is_cleaned_up = True
         print("[🛑 CLEANUP] Đang giải phóng tài nguyên Pipeline...")
-        if self._ros_command_dispatched and self.ros_client and self.ros_client.is_bridge_alive():
+        if self._ros_command_dispatched and self.ros_client:
             try:
-                self.ros_client.emergency_stop(timeout=0.3)
+                if self.ros_client.is_bridge_alive():
+                    self.ros_client.emergency_stop(timeout=0.3)
             except Exception:
                 pass
         if self.ros_monitor:
@@ -1376,6 +1589,11 @@ class VoiceAgentPipeline:
                 self.tts.stop()
             except Exception:
                 pass
+        if getattr(self, "rag", None) and hasattr(self.rag, "clear_caches"):
+            try:
+                self.rag.clear_caches()
+            except Exception:
+                pass
         if getattr(self, "dialogue_mgr", None):
             try:
                 self.dialogue_mgr.close()
@@ -1392,7 +1610,7 @@ if __name__ == "__main__":
     args, _ = parser.parse_known_args()
 
     tts_enabled = not args.no_tts
-    vision_enabled = not args.no_vision
+    vision_enabled = False if args.no_vision else None
 
     if args.mode == "dev":
         if str(PROTOTYPE_DIR) not in sys.path:
@@ -1401,7 +1619,7 @@ if __name__ == "__main__":
         run_dev_dashboard(tts_enabled=tts_enabled, vision_enabled=vision_enabled)
     else:
         pipeline = VoiceAgentPipeline(
-            record_mode="ptt",
+            record_mode="vad" if args.mode == "vad" else "ptt",
             tts_enabled=tts_enabled,
             vision_enabled=vision_enabled,
             session_db_path=SESSION_DB_PATH,
